@@ -168,7 +168,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - when testing several clients on one machine, use separate windows, not tabs: background tabs get throttled and can stall
 
 ## Network Emulation (trace-paced server)
-- implements the "trace-paced server" hybrid from [simulation_options.md](simulation_options.md): real browsers play the stream, the server paces each client's responses by a network trace
+- real browsers play the stream, and the server paces each client's responses by a network trace
 - code: [server/netsim.py](../server/netsim.py) (`TraceLink`, `NetworkEmulator`), wired into [server/server.py](../server/server.py); tests in [tests/test_netsim.py](../tests/test_netsim.py) (`python -m unittest discover tests`)
 
 **client identity**
