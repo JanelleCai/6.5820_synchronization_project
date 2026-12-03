@@ -1,6 +1,0 @@
-# 2026-12-03T16:57:50  (cwd: media)
-ffmpeg -f lavfi -i color=c=black:s=640x360:r=30:d=10 -vf 'format=rgb24,geq=r='"'"'if(lte(hypot(X-(W/2+220*cos(2*T)),Y-(H/2+120*sin(3*T))),40),255,25)'"'"':g='"'"'if(lte(hypot(X-(W/2+220*cos(2*T)),Y-(H/2+120*sin(3*T))),40),60,if(lte(hypot(X-(60+(W-120)*abs(mod(T/4,2)-1)),Y-(H/2+60*sin(5*T))),30),120,25))'"'"':b='"'"'if(lte(hypot(X-(60+(W-120)*abs(mod(T/4,2)-1)),Y-(H/2+60*sin(5*T))),30),255,if(lte(hypot(X-(W/2+220*cos(2*T)),Y-(H/2+120*sin(3*T))),40),60,40))'"'"',drawtext=text='"'"'frame %{n}  t=%{pts\:hms}'"'"':x=10:y=10:fontsize=24:fontcolor=white:box=1:boxcolor=black@0.6,format=yuv420p' -c:v libx264 -crf 18 source/circles.mp4
-
-# 2026-12-03T16:57:58  (cwd: media\dash)
-ffmpeg -i ../source/circles.mp4 -an -c:v libx264 -pix_fmt yuv420p -r 30 -b:v 2M -maxrate 2M -bufsize 4M -g 30 -keyint_min 30 -sc_threshold 0 -flags +cgop -f dash -seg_duration 1 -use_template 1 -use_timeline 0 -init_seg_name init.m4s -media_seg_name 'seg_$Number%05d$.m4s' -adaptation_sets id=0,streams=v manifest.mpd
-

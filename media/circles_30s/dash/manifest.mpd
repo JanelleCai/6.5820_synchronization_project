@@ -5,7 +5,7 @@
 	xsi:schemaLocation="urn:mpeg:DASH:schema:MPD:2011 http://standards.iso.org/ittf/PubliclyAvailableStandards/MPEG-DASH_schema_files/DASH-MPD.xsd"
 	profiles="urn:mpeg:dash:profile:isoff-live:2011"
 	type="static"
-	mediaPresentationDuration="PT10.0S"
+	mediaPresentationDuration="PT30.0S"
 	maxSegmentDuration="PT1.0S"
 	minBufferTime="PT2.0S">
 	<ProgramInformation>
