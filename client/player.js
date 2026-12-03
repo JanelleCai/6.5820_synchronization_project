@@ -26,10 +26,11 @@ $("start").onclick = async () => {
 };
 
 // Restart the experiment: reset the server's live clock. Every joined client (including this
-// one) sees the new start time in the watcher below and rejoins from the beginning.
+// one) sees the new start time in the watcher below and rejoins from the beginning; clients
+// that never joined stay idle.
 $("restart").onclick = async () => {
   await fetch("/start", { method: "POST" });
-  join();
+  if (joinId > 0) join(); // rejoin now rather than waiting for the watcher's next poll
 };
 
 $("join").onclick = () => join();
