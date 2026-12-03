@@ -35,11 +35,12 @@
 ## Creating the Video/Chunks
 - we can use FFmpeg to generate the fragmented MP4 chunks
 - we want it to be consumable by the browser's MSE (media source extensions) API
-- example dummy command
+- we use **DASH** (not HLS): Chrome has no native HLS support, but dash.js / our own MSE client can consume DASH fMP4 segments directly
+- example command (segments `input.mp4` into 1 s fMP4 chunks + an MPD manifest)
 ```
-mkdir -p chunks
+mkdir -p chunks && cd chunks
 
-ffmpeg -i input.mp4 \
+ffmpeg -i ../input.mp4 \
     -an \
     -c:v libx264 \
     -pix_fmt yuv420p \
@@ -51,24 +52,42 @@ ffmpeg -i input.mp4 \
     -keyint_min 30 \
     -sc_threshold 0 \
     -flags +cgop \
-    -f hls \
-    -hls_time 1 \
-    -hls_segment_type fmp4 \
-    -hls_flags independent_segments \
-    -hls_playlist_type vod \
-    -hls_segment_filename "chunks/seg_%05d.m4s" \
-    chunks/playlist.m3u8
+    -f dash \
+    -seg_duration 1 \
+    -use_template 1 \
+    -use_timeline 0 \
+    -init_seg_name init.m4s \
+    -media_seg_name 'seg_$Number%05d$.m4s' \
+    -adaptation_sets "id=0,streams=v" \
+    manifest.mpd
 ```
+- notes on the flags
+	- `-g 30 -keyint_min 30 -sc_threshold 0 -flags +cgop`: exactly one keyframe every 30 frames (= 1 s), so every chunk starts with a keyframe and is independently decodable
+	- `-use_template 1 -use_timeline 0`: manifest uses a `SegmentTemplate` with a fixed duration, so chunk `N` covers `[(N-1)*1s, N*1s)` and the server can compute the live edge without parsing a timeline
+	- `$Number%05d$` is a DASH template variable (quote it so the shell doesn't expand `$Number`)
+	- output: `init.m4s` (init segment: codec config, no frames), `seg_00001.m4s` ... (media segments), `manifest.mpd`
+	- to play a chunk via MSE: `appendBuffer(init.m4s)` once, then `appendBuffer(seg_N.m4s)` for each chunk
+- for later: add more renditions (e.g. `-map 0:v -map 0:v` with per-stream `-b:v:0` / `-b:v:1` / `-s:v:1`) for bitrate adaptation; `-streaming 1 -ldash 1` for low-latency DASH
+
+### Test video
+- `scripts/make_chunks.py` generates a 10 s, 640x360, 30 fps test video (two moving circles + burned-in frame number / timestamp, handy for eyeballing sync between clients) and segments it with the command above
+- setup and run (from repo root):
+```
+python -m venv .venv
+.venv/Scripts/pip install -r requirements.txt   # bundles a static ffmpeg build, no system install needed
+.venv/Scripts/python scripts/make_chunks.py
+```
+- outputs: `media/source/circles.mp4`, `media/dash/` (chunks + `manifest.mpd`); exact ffmpeg commands are logged to `media/ffmpeg_commands.log`
 ## Streaming Server
 - the server stores chunks of video, split into chunks. e.g. with one second chunks, it'll look something like this:
 	- the server should also maintain a **manifest**, which describes the available chunks, their durations, URLs, and available bitrate representations.
 
 | File | Video timestamp |
 | --- | --- |
-| `segment_000.mp4` | 0–1 s |
-| `segment_001.mp4` | 1–2 s |
-| `segment_002.mp4` | 2–3 s |
-| `segment_003.mp4` | 3–4 s |
+| `seg_00001.m4s` | 0–1 s |
+| `seg_00002.m4s` | 1–2 s |
+| `seg_00003.m4s` | 2–3 s |
+| `seg_00004.m4s` | 3–4 s |
 
 - since the entire video is prerecorded, all chunks already exist on disk. the server should only allow clients to download chunks that would have been produced by a real livestream at that point.
 
@@ -80,7 +99,7 @@ ffmpeg -i input.mp4 \
 | ----------------- | --------------------------------------------------- |
 | `POST /start`     | Start the simulated livestream.                     |
 | `GET /config`     | Return chunk duration, codec, stream metadata, etc. |
-| `GET /init.mp4`   | Return video initialization segment.                |
+| `GET /init.m4s`   | Return video initialization segment.                |
 | `GET /next-chunk` | Select and return the next chunk for a client.      |
 | `POST /state`     | Receive periodic playback state updates.            |
 | `GET /metrics`    | Return experiment measurements.                     |
@@ -102,11 +121,11 @@ The synchronization algorithm uses this table to select an appropriate next chun
 - the client requests chunks over HTTP (rather than the server continuously pushing video)
 - e.g. 
 ```
-GET /manifest.m3u8 (get the list of chunks)
-GET /init.mp4
-GET /segment_000.m4s
-GET /segment_001.m4s
-GET /segment_002.m4s
+GET /manifest.mpd (get the list of chunks)
+GET /init.m4s
+GET /seg_00001.m4s
+GET /seg_00002.m4s
+GET /seg_00003.m4s
 ```
 - after the client downloads the segment, it adds it to the playback buffer, and decodes/displays frames at the appropriate timestamps
 - for livestreams, the client also periodically refreshes the manifest to discover newly available chunks.
