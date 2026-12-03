@@ -13,7 +13,12 @@ video {
 .controls {
   margin: 12px 0;
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+.controls label {
+  margin-right: 12px;
 }
 
 .stats th {
@@ -24,4 +29,8 @@ video {
 
 .stats td {
   font-variant-numeric: tabular-nums;
+}
+
+code {
+  font-size: 1em;
 }

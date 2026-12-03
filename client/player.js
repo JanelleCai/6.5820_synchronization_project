@@ -1,6 +1,13 @@
 // Baseline DASH client: stock dash.js live playback with ABR and live catch-up disabled.
+//
+// Each client has an id (?client=, random per page load if absent) and requests content under
+// /c/{id}/, so the server can pace it by the network trace selected for this client (?trace=).
 
-const MANIFEST_URL = "/manifest.mpd";
+const params = new URLSearchParams(location.search);
+// A generated id is never written to the URL: copying / duplicating the tab would otherwise
+// give two tabs the same id, and they'd share one trace on the server.
+const clientId = params.get("client") || `c-${Math.random().toString(36).slice(2, 6)}`;
+const MANIFEST_URL = `/c/${clientId}/manifest.mpd`;
 
 const PLAYER_SETTINGS = {
   streaming: {
@@ -18,6 +25,40 @@ let joinId = 0;             // bumps on each join, so an older pending join give
 let ended = false;          // freeze stats once the stream ends (live latency keeps growing otherwise)
 
 const getConfig = async () => (await fetch("/config")).json();
+
+// --- network trace selection ----------------------------------------------
+
+$("client-id").textContent = clientId;
+
+function updateUrl() {
+  params.set("trace", $("trace").value);
+  history.replaceState(null, "", `?${params}`); // reload keeps the selected trace
+}
+
+// Assigning a trace (re)starts it from its beginning on the server.
+async function applyTrace() {
+  await fetch(`/c/${clientId}/network`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ trace: $("trace").value }),
+  });
+}
+
+(async () => {
+  const traces = await (await fetch("/traces")).json();
+  for (const t of traces) {
+    const label = t.mbps === null ? "none (unshaped)" : `${t.name} (${t.mbps} Mbps)`;
+    $("trace").add(new Option(label, t.name));
+  }
+  const wanted = params.get("trace");
+  if (traces.some((t) => t.name === wanted)) $("trace").value = wanted;
+  updateUrl();
+  await applyTrace();
+})();
+
+$("trace").onchange = async () => { updateUrl(); await applyTrace(); };
+
+// --- stream controls --------------------------------------------------------
 
 $("start").onclick = async () => {
   const res = await fetch("/start", { method: "POST" });
@@ -58,6 +99,9 @@ async function join() {
     await new Promise((r) => setTimeout(r, 250));
   }
 
+  await applyTrace(); // start the trace together with playback
+  if (id !== joinId) return;
+
   const p = dashjs.MediaPlayer().create();
   player = p;
   p.updateSettings(PLAYER_SETTINGS);
@@ -66,7 +110,12 @@ async function join() {
   const on = (event, handler) => p.on(event, (e) => { if (player === p) handler(e); });
   const events = dashjs.MediaPlayer.events;
   on(events.FRAGMENT_LOADING_COMPLETED, (e) => {
-    if (e.request.type === "MediaSegment") $("segment").textContent = e.request.url.split("/").pop();
+    const r = e.request;
+    if (r.type !== "MediaSegment") return;
+    const ms = r.requestEndDate - r.requestStartDate;
+    const mbps = (r.bytesTotal * 8) / (ms * 1000);
+    $("segment").textContent =
+      `${r.url.split("/").pop()}: ${(r.bytesTotal / 1000).toFixed(0)} kB in ${ms} ms (${mbps.toFixed(2)} Mbps)`;
   });
   let hasPlayed = false; // ignore the startup wait and seeks (e.g. dash.js jumping to the live point)
   on(events.PLAYBACK_WAITING, () => {

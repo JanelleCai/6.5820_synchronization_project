@@ -166,3 +166,38 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - "Restart experiment" calls `POST /start`; every joined client polls `/config` each second and automatically rejoins when the stream start time changes, so one click restarts all viewers
 - stats freeze when the stream ends (dash.js live latency would otherwise keep growing)
 - when testing several clients on one machine, use separate windows, not tabs: background tabs get throttled and can stall
+
+## Network Emulation (trace-paced server)
+- implements the "trace-paced server" hybrid from [simulation_options.md](simulation_options.md): real browsers play the stream, the server paces each client's responses by a network trace
+- code: [server/netsim.py](../server/netsim.py) (`TraceLink`, `NetworkEmulator`), wired into [server/server.py](../server/server.py); tests in [tests/test_netsim.py](../tests/test_netsim.py) (`python -m unittest discover tests`)
+
+**client identity**
+- each client has an id: open `http://localhost:8000/?client=A&trace=flat_12mbps` (both params optional). Without `client=`, a random id is generated per page load and *not* written to the URL, so copied / duplicated tabs don't end up sharing an id (two pages with the same id share one trace and one link on the server). The selected trace is kept in the URL
+- the client requests content under `/c/{id}/` (`/c/A/manifest.mpd`, `/c/A/seg_00001.m4s`, ...); segment URLs in the MPD are relative, so dash.js keeps the prefix automatically
+- root URLs (`/manifest.mpd`, ...) are never shaped
+
+**traces**
+- [traces/](../traces/) holds Mahimahi traces (`.mahi`): one line per 1500 B packet delivery opportunity (ms); the trace repeats with period = last timestamp
+- `flat_12mbps.mahi` (`1`: one packet every 1 ms) and `flat_0.6mbps.mahi` (`20`: one packet every 20 ms)
+- for reference, the 30 s test video averages ~0.85 Mbps (max ~1.0 Mbps per chunk), so 12 Mbps plays smoothly and 0.6 Mbps steadily falls behind
+- add a trace by dropping a `.mahi` file into `traces/` (e.g. a pset3 trace rescaled with `scale_trace.py`) and restarting the server
+
+**selecting a trace**
+- the "Network" dropdown in the client UI; changing it (or joining) sends `POST /c/{id}/network {"trace": "<name>"}`, which restarts that client's trace from its beginning
+- `none` = unshaped
+
+**how pacing works**
+- the trace runs in wall-clock time from when it's assigned; delivery opportunities that pass while the client isn't downloading are lost (unlike pset3's `ttd`, which only advances on use)
+- each response: the first packet can't leave before `now + RTT` (`--rtt-ms`, default 20); packets then use the next unused opportunities, so concurrent requests from one client queue behind each other
+- the response headers are held until the first packet's time (realistic time-to-first-byte), then the body is streamed in 1500 B pieces at the scheduled times (pieces due within 5 ms are sent together)
+- on Windows the server raises the timer resolution to 1 ms (`timeBeginPeriod`) for accurate pacing
+- not modeled: loss, TCP dynamics, and a shared bottleneck between clients (each client has an independent link)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /traces` | Available traces (+ average Mbps). |
+| `POST /c/{id}/network` | Assign a trace to client `id` (restarts it). |
+| `GET /network` | Current client → trace assignments. |
+| `GET /c/{id}/manifest.mpd`, `/c/{id}/init.m4s`, `/c/{id}/seg_NNNNN.m4s` | Same as the root endpoints, paced by the client's trace. |
+
+**verified** (headless Chrome, two clients, 30 s video): 12 Mbps client: 0 stalls, latency constant 3.17 s, ~8–9 Mbps measured per chunk (RTT included); 0.6 Mbps client: ~1.5 s per chunk, 0.59 Mbps measured, stalls every chunk, latency growing 5 s → 14 s

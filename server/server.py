@@ -6,24 +6,33 @@ once a real encoder would have finished producing it. The static ffmpeg manifest
 rewritten into a dynamic (live) MPD so standard DASH clients (dash.js) treat the
 stream as live.
 
+Each client can also be assigned a network trace (see netsim.py): content requested
+under /c/{client}/ is paced according to that client's trace.
+
 Usage (from repo root, venv active):
     python server/server.py                     # serve media/circles_30s/dash on :8000
     python server/server.py --autostart         # start the live clock immediately
 """
 
 import argparse
+import asyncio
 import datetime as dt
+import sys
 import threading
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, Response
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+
+from netsim import NetworkEmulator, paced
 
 ROOT = Path(__file__).resolve().parent.parent
 CLIENT_DIR = ROOT / "client"
+TRACES_DIR = ROOT / "traces"
 
 MPD_NS = "urn:mpeg:dash:schema:mpd:2011"
 ET.register_namespace("", MPD_NS)
@@ -133,10 +142,11 @@ class LiveStream:
         }
 
 
-def create_app(media_dir: Path, autostart: bool = False) -> FastAPI:
+def create_app(media_dir: Path, autostart: bool = False, traces_dir: Path = TRACES_DIR, rtt_ms: float = 20) -> FastAPI:
     stream = LiveStream(media_dir)
     if autostart:
         stream.start()
+    network = NetworkEmulator(traces_dir, rtt_ms)
 
     app = FastAPI(title="DASH live simulation server")
     no_cache = {"Cache-Control": "no-store"}
@@ -152,25 +162,62 @@ def create_app(media_dir: Path, autostart: bool = False) -> FastAPI:
         return stream.config()
 
     @app.get("/time")
-    def time():
+    def server_time():
         """Server wall clock for DASH UTCTiming (urn:mpeg:dash:utc:http-iso:2014)."""
         return Response(_iso(dt.datetime.now(dt.timezone.utc)), media_type="text/plain", headers=no_cache)
 
+    # --- network emulation ------------------------------------------------
+
+    @app.get("/traces")
+    def traces():
+        """Network traces a client can be assigned ("none" = unshaped)."""
+        return network.available()
+
+    @app.get("/network")
+    def network_assignments():
+        return network.assignments
+
+    @app.post("/c/{client}/network")
+    async def set_network(client: str, body: dict = Body(...)):
+        """Assign a trace to a client; the trace restarts from its beginning."""
+        try:
+            network.assign(client, body["trace"])
+        except KeyError:
+            raise HTTPException(400, f"unknown trace {body.get('trace')!r}")
+        return {"client": client, "trace": body["trace"]}
+
+    async def send(client: str | None, data: bytes, media_type: str, headers: dict | None = None) -> Response:
+        """Send `data` to the client, paced by its trace if it has one."""
+        send_times = network.schedule(client, len(data))
+        if send_times is None:
+            return Response(data, media_type=media_type, headers=headers)
+        # Hold the headers until the first packet would arrive, so time-to-first-byte includes the RTT.
+        await asyncio.sleep(max(send_times[0] - time.monotonic(), 0))
+        headers = {**(headers or {}), "Content-Length": str(len(data))}
+        return StreamingResponse(paced(data, send_times), media_type=media_type, headers=headers)
+
+    # --- DASH content -------------------------------------------------------
+    # Served at the root (unshaped) and under /c/{client}/ (shaped by that client's
+    # trace). Segment URLs in the MPD are relative, so dash.js keeps the prefix.
+
     @app.get("/manifest.mpd")
-    def manifest():
+    @app.get("/c/{client}/manifest.mpd")
+    async def manifest(client: str | None = None):
         if not stream.started:
             raise HTTPException(503, "stream not started; POST /start first")
-        return Response(stream.live_mpd(), media_type="application/dash+xml", headers=no_cache)
+        return await send(client, stream.live_mpd(), "application/dash+xml", no_cache)
 
     @app.get("/init.m4s")
-    def init_segment():
-        return FileResponse(media_dir / "init.m4s", media_type="video/mp4")
+    @app.get("/c/{client}/init.m4s")
+    async def init_segment(client: str | None = None):
+        return await send(client, (media_dir / "init.m4s").read_bytes(), "video/mp4")
 
     @app.get("/seg_{number:int}.m4s")
-    def media_segment(number: int):
+    @app.get("/c/{client}/seg_{number:int}.m4s")
+    async def media_segment(number: int, client: str | None = None):
         if not stream.is_available(number):
             raise HTTPException(404, f"segment {number} not available yet")
-        return FileResponse(media_dir / f"seg_{number:05d}.m4s", media_type="video/mp4")
+        return await send(client, (media_dir / f"seg_{number:05d}.m4s").read_bytes(), "video/mp4")
 
     @app.get("/")
     def index():
@@ -186,8 +233,15 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0", help="0.0.0.0 so other devices on the AP can connect")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--autostart", action="store_true", help="start the live clock on launch instead of waiting for POST /start")
+    parser.add_argument("--traces", type=Path, default=TRACES_DIR, help="directory of Mahimahi (.mahi) traces")
+    parser.add_argument("--rtt-ms", type=float, default=20, help="round-trip delay added for clients with a trace")
     args = parser.parse_args()
-    uvicorn.run(create_app(args.media, args.autostart), host=args.host, port=args.port)
+    if sys.platform == "win32":
+        # Default Windows timer resolution (~15.6 ms) is too coarse for packet pacing.
+        import ctypes
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    app = create_app(args.media, args.autostart, args.traces, args.rtt_ms)
+    uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
