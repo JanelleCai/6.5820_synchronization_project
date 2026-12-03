@@ -63,7 +63,12 @@ ffmpeg -i input.mp4 \
 - the server stores chunks of video, split into chunks. e.g. with one second chunks, it'll look something like this:
 	- the server should also maintain a **manifest**, which describes the available chunks, their durations, URLs, and available bitrate representations.
 
-<img src="attachments/pasted-image-20261203133536.png" width="247">
+| File | Video timestamp |
+| --- | --- |
+| `segment_000.mp4` | 0–1 s |
+| `segment_001.mp4` | 1–2 s |
+| `segment_002.mp4` | 2–3 s |
+| `segment_003.mp4` | 3–4 s |
 
 - since the entire video is prerecorded, all chunks already exist on disk. the server should only allow clients to download chunks that would have been produced by a real livestream at that point.
 
