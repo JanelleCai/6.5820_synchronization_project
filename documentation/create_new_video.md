@@ -27,9 +27,9 @@ Activate the venv (Windows PowerShell; on macOS/Linux use `source .venv/bin/acti
 
 **Then:**
 
-Generate the test video (`media/source/circles.mp4`), split it into DASH chunks (`media/dash/`), and log the ffmpeg commands to `media/ffmpeg_commands.log`:
+Generate the 30 s test video (`media/circles_30s/source/circles.mp4`), split it into DASH chunks (`media/circles_30s/dash/`), and log the ffmpeg commands to `media/circles_30s/ffmpeg_commands.log`:
 ```
-python scripts/make_chunks.py
+python scripts/make_chunks.py --duration 30 --out media/circles_30s
 ```
 
 To chunk your own video instead, run this from an empty output directory, with `input.mp4` as your video:

@@ -24,7 +24,7 @@
 		- play video
 		- (part of project) report playback state to the server
 	- (part of project) video preprocessing: not strictly required for the server, but we'll likely need this in our frame selection method. 
-- system diagram
+- system diagram (edit: we'll use a DASH client initially and only use MSE if we find that there isn't enough flexibility with DASH)
 
 <img src="attachments/pasted-image-20261203135040.png" width="427">
 
@@ -70,14 +70,14 @@ ffmpeg -i ../input.mp4 \
 - for later: add more renditions (e.g. `-map 0:v -map 0:v` with per-stream `-b:v:0` / `-b:v:1` / `-s:v:1`) for bitrate adaptation; `-streaming 1 -ldash 1` for low-latency DASH
 
 ### Test video
-- `scripts/make_chunks.py` generates a 10 s, 640x360, 30 fps test video (two moving circles + burned-in frame number / timestamp, handy for eyeballing sync between clients) and segments it with the command above
+- `scripts/make_chunks.py` generates a 30 s, 640x360, 30 fps test video (two moving circles + burned-in frame number / timestamp, handy for eyeballing sync between clients) and segments it with the command above
 - setup and run (from repo root):
 ```
 python -m venv .venv
 .venv/Scripts/pip install -r requirements.txt   # bundles a static ffmpeg build, no system install needed
 .venv/Scripts/python scripts/make_chunks.py
 ```
-- outputs: `media/source/circles.mp4`, `media/dash/` (chunks + `manifest.mpd`); exact ffmpeg commands are logged to `media/ffmpeg_commands.log`
+- outputs (in `media/circles_30s/`): `source/circles.mp4`, `dash/` (chunks + `manifest.mpd`); exact ffmpeg commands are logged to `ffmpeg_commands.log`
 ## Streaming Server
 - the server stores chunks of video, split into chunks. e.g. with one second chunks, it'll look something like this:
 	- the server should also maintain a **manifest**, which describes the available chunks, their durations, URLs, and available bitrate representations.
@@ -129,3 +129,40 @@ GET /seg_00003.m4s
 ```
 - after the client downloads the segment, it adds it to the playback buffer, and decodes/displays frames at the appropriate timestamps
 - for livestreams, the client also periodically refreshes the manifest to discover newly available chunks.
+
+----
+
+## Baseline Implementation
+- stock DASH, no project logic yet: [server/server.py](../server/server.py) (FastAPI) + [client/](../client/) (dash.js 4.7.4)
+- run (venv active, chunks generated, see [create_new_video.md](create_new_video.md)):
+```
+python server/server.py              # then open http://localhost:8000, click "Start stream", then "Join stream"
+python server/server.py --autostart  # start the live clock on launch instead of on POST /start
+```
+- other devices on the AP connect to `http://<server-ip>:8000` (server binds `0.0.0.0`)
+
+**livestream simulation (server)**
+- `POST /start` sets the stream start time (`availabilityStartTime`); restarting resets it
+- the static ffmpeg MPD is rewritten into a live one (`type="dynamic"`, `minimumUpdatePeriod=1s`), so dash.js re-fetches it and plays at the live edge
+- chunk N (covering `[N-1, N)` s) is only served once `now >= start + N` s, otherwise `404`; this is the hook for future server-side chunk selection
+- once the last chunk is available, the MPD gets `mediaPresentationDuration` and drops `minimumUpdatePeriod`, which ends the stream on the clients
+- `<UTCTiming>` points clients at `GET /time` so they sync clocks to the server (no internet time server needed on the AP)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /start` | Start / restart the simulated livestream. |
+| `GET /config` | Stream metadata + current live edge (JSON). |
+| `GET /time` | Server UTC time for client clock sync. |
+| `GET /manifest.mpd` | Live MPD (`503` before `/start`). |
+| `GET /init.m4s` | Init segment. |
+| `GET /seg_NNNNN.m4s` | Media chunk (`404` until it's "live"). |
+| `GET /` | Client page. |
+
+**client**
+- dash.js settings: `streaming.abr.autoSwitchBitrate.video = false` (no ABR), `streaming.liveCatchup.enabled = false` (no playback-rate catch-up)
+- target latency is the MPD's `suggestedPresentationDelay` (3 s)
+- "Join" waits until the live edge is >= 3 s; otherwise dash.js would start at t=0 with almost no buffer, and with catch-up disabled it would stall every chunk
+- shows playback position, live latency, buffer level, stall count, and the last chunk fetched
+- "Restart experiment" calls `POST /start`; every joined client polls `/config` each second and automatically rejoins when the stream start time changes, so one click restarts all viewers
+- stats freeze when the stream ends (dash.js live latency would otherwise keep growing)
+- when testing several clients on one machine, use separate windows, not tabs: background tabs get throttled and can stall

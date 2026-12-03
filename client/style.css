@@ -1,0 +1,27 @@
+body {
+  font-family: system-ui, sans-serif;
+  max-width: 720px;
+  margin: 24px auto;
+  padding: 0 16px;
+}
+
+video {
+  width: 100%;
+  background: #000;
+}
+
+.controls {
+  margin: 12px 0;
+  display: flex;
+  gap: 8px;
+}
+
+.stats th {
+  text-align: left;
+  padding-right: 16px;
+  font-weight: 500;
+}
+
+.stats td {
+  font-variant-numeric: tabular-nums;
+}

@@ -3,12 +3,14 @@
 Usage (from repo root):
     .venv/Scripts/python scripts/make_chunks.py            # Windows
     .venv/bin/python scripts/make_chunks.py                # macOS / Linux
+    python scripts/make_chunks.py --duration 60 --out media/circles_60s   # different length, separate dir
 
-Uses the ffmpeg binary bundled with the `imageio-ffmpeg` pip package, so no
-system ffmpeg install is needed. Every ffmpeg command run is appended to
-media/ffmpeg_commands.log.
+Outputs <out>/source/circles.mp4 and <out>/dash/ (default <out> = media/circles_30s). Uses the
+ffmpeg binary bundled with the `imageio-ffmpeg` pip package, so no system ffmpeg
+install is needed. Every ffmpeg command run is appended to <out>/ffmpeg_commands.log.
 """
 
+import argparse
 import datetime
 import shlex
 import shutil
@@ -18,28 +20,25 @@ from pathlib import Path
 import imageio_ffmpeg
 
 ROOT = Path(__file__).resolve().parent.parent
-MEDIA = ROOT / "media"
-SOURCE = MEDIA / "source" / "circles.mp4"
-DASH_DIR = MEDIA / "dash"
-LOG = MEDIA / "ffmpeg_commands.log"
+DEFAULT_OUT = ROOT / "media" / "circles_30s"
 
-DURATION_S = 10
+DURATION_S = 30
 WIDTH, HEIGHT, FPS = 640, 360, 30
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def run(args: list[str], cwd: Path) -> None:
+def run(args: list[str], cwd: Path, log: Path) -> None:
     # Log with plain "ffmpeg" so the command is copy-pasteable with any install.
     printable = shlex.join(["ffmpeg", *args])
-    with LOG.open("a", encoding="utf-8") as f:
+    with log.open("a", encoding="utf-8") as f:
         f.write(f"# {datetime.datetime.now().isoformat(timespec='seconds')}  (cwd: {cwd.relative_to(ROOT)})\n")
         f.write(printable + "\n\n")
     print(f"$ {printable}")
     subprocess.run([FFMPEG, "-hide_banner", "-y", *args], cwd=cwd, check=True)
 
 
-def make_source() -> None:
+def make_source(out: Path, duration_s: int) -> None:
     """Two colored circles moving around + a burned-in frame number / timestamp.
 
     The overlay text makes it easy to eyeball whether two clients are in sync.
@@ -59,24 +58,26 @@ def make_source() -> None:
         "drawtext=text='frame %{n}  t=%{pts\\:hms}':"
         "x=10:y=10:fontsize=24:fontcolor=white:box=1:boxcolor=black@0.6"
     )
-    SOURCE.parent.mkdir(parents=True, exist_ok=True)
+    (out / "source").mkdir(parents=True, exist_ok=True)
     run(
         [
             "-f", "lavfi",
-            "-i", f"color=c=black:s={WIDTH}x{HEIGHT}:r={FPS}:d={DURATION_S}",
+            "-i", f"color=c=black:s={WIDTH}x{HEIGHT}:r={FPS}:d={duration_s}",
             "-vf", f"format=rgb24,{geq},{drawtext},format=yuv420p",
             "-c:v", "libx264", "-crf", "18",
-            SOURCE.relative_to(MEDIA).as_posix(),
+            "source/circles.mp4",
         ],
-        cwd=MEDIA,
+        cwd=out,
+        log=out / "ffmpeg_commands.log",
     )
 
 
-def make_dash() -> None:
+def make_dash(out: Path) -> None:
     """Segment into 1 s fMP4 chunks + an MPD manifest (playable by dash.js / MSE)."""
-    if DASH_DIR.exists():
-        shutil.rmtree(DASH_DIR)
-    DASH_DIR.mkdir(parents=True)
+    dash_dir = out / "dash"
+    if dash_dir.exists():
+        shutil.rmtree(dash_dir)
+    dash_dir.mkdir(parents=True)
     run(
         [
             "-i", "../source/circles.mp4",
@@ -100,12 +101,18 @@ def make_dash() -> None:
             "-adaptation_sets", "id=0,streams=v",
             "manifest.mpd",
         ],
-        cwd=DASH_DIR,
+        cwd=dash_dir,
+        log=out / "ffmpeg_commands.log",
     )
 
 
 if __name__ == "__main__":
-    MEDIA.mkdir(exist_ok=True)
-    make_source()
-    make_dash()
-    print(f"\nDone. Chunks in {DASH_DIR}, commands logged to {LOG}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--duration", type=int, default=DURATION_S, help="video length in seconds")
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="output directory (default: media/circles_30s)")
+    args = parser.parse_args()
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    make_source(out, args.duration)
+    make_dash(out)
+    print(f"\nDone. Chunks in {out / 'dash'}, commands logged to {out / 'ffmpeg_commands.log'}")
