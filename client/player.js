@@ -131,6 +131,34 @@ async function join() {
   p.initialize(video, MANIFEST_URL, true);
 }
 
+// --- ping -------------------------------------------------------------------
+
+// Ping the server every second. The ping goes under /c/{id}/, so it's paced by this client's
+// trace: it includes the emulated RTT and queues behind any segment download in progress.
+const PING_WINDOW = 10; // RTT stats over the last N successful pings
+const pingRtts = [];
+let pingsLost = 0;
+
+setInterval(async () => {
+  const t0 = performance.now();
+  try {
+    const res = await fetch(`/c/${clientId}/ping`, { cache: "no-store" });
+    await res.arrayBuffer();
+    if (!res.ok) throw new Error(res.status);
+  } catch {
+    pingsLost++;
+    return;
+  }
+  const rtt = performance.now() - t0;
+  pingRtts.push(rtt);
+  if (pingRtts.length > PING_WINDOW) pingRtts.shift();
+  const avg = pingRtts.reduce((a, b) => a + b, 0) / pingRtts.length;
+  $("ping").textContent =
+    `${rtt.toFixed(0)} ms (last ${pingRtts.length}: min ${Math.min(...pingRtts).toFixed(0)}, ` +
+    `avg ${avg.toFixed(0)}, max ${Math.max(...pingRtts).toFixed(0)} ms` +
+    `${pingsLost ? `; ${pingsLost} failed` : ""})`;
+}, 1000);
+
 // Rejoin automatically if the stream is restarted (by any client or a POST /start).
 setInterval(async () => {
   if (joinedStartedAt === null) return;

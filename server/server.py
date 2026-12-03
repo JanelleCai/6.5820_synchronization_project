@@ -196,6 +196,12 @@ def create_app(media_dir: Path, autostart: bool = False, traces_dir: Path = TRAC
         headers = {**(headers or {}), "Content-Length": str(len(data))}
         return StreamingResponse(paced(data, send_times), media_type=media_type, headers=headers)
 
+    @app.get("/ping")
+    @app.get("/c/{client}/ping")
+    async def ping(client: str | None = None):
+        """Tiny response for client RTT measurement (paced by the client's trace, like content)."""
+        return await send(client, b"pong", "text/plain", no_cache)
+
     # --- DASH content -------------------------------------------------------
     # Served at the root (unshaped) and under /c/{client}/ (shaped by that client's
     # trace). Segment URLs in the MPD are relative, so dash.js keeps the prefix.

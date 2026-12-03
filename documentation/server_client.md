@@ -164,6 +164,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - "Join" waits until the live edge is >= 3 s; otherwise dash.js would start at t=0 with almost no buffer, and with catch-up disabled it would stall every chunk
 - shows playback position, live latency, buffer level, stall count, and the last chunk fetched
 - "Restart experiment" calls `POST /start`; every joined client polls `/config` each second and automatically rejoins when the stream start time changes, so one click restarts all viewers
+- pings `GET /c/{id}/ping` every second (from page load, joined or not) and shows the last RTT plus min/avg/max over the last 10 pings; the ping is paced by the client's trace, so it includes the emulated RTT and queues behind in-flight segment downloads
 - stats freeze when the stream ends (dash.js live latency would otherwise keep growing)
 - when testing several clients on one machine, use separate windows, not tabs: background tabs get throttled and can stall
 
