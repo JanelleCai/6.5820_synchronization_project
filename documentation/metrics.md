@@ -1,6 +1,6 @@
 ## QoE / metrics
 
-Throughout, $N$ is the number of clients (viewers), indexed by $i, j \in \{1, \dots, N\}$, and $t$ is wall-clock time.
+Throughout, $N$ is the number of clients (viewers), indexed by $i$ or $j$, and $t$ is wall-clock time.
 
 ### Headline metric
 Weighted score combining all four components, higher is better.

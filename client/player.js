@@ -23,8 +23,58 @@ let stalls = 0;
 let joinedStartedAt = null; // server start time of the stream we're playing
 let joinId = 0;             // bumps on each join, so an older pending join gives up
 let ended = false;          // freeze stats once the stream ends (live latency keeps growing otherwise)
+let playState = "idle";     // starting | playing | stalled | ended, as logged
 
 const getConfig = async () => (await fetch("/config")).json();
+
+// --- experiment event log -----------------------------------------------------
+// Raw events go to the server (POST /log, unshaped) and are written to results/<run>/events.jsonl;
+// analysis/analyze.py computes the metrics from them. Event times are on the server clock (epoch
+// seconds), so events from different devices line up.
+
+let clockOffsetMs = 0; // server clock - local clock
+let pendingEvents = [];
+
+// NTP-style offset estimate against the unshaped GET /time, keeping the lowest-RTT sample.
+async function syncClock(samples = 5) {
+  let best = null;
+  for (let k = 0; k < samples; k++) {
+    const t0 = Date.now();
+    const server = Date.parse(await (await fetch("/time", { cache: "no-store" })).text());
+    const t1 = Date.now();
+    if (!best || t1 - t0 < best.rtt) best = { rtt: t1 - t0, offset: server - (t0 + t1) / 2 };
+  }
+  clockOffsetMs = best.offset;
+}
+syncClock();
+setInterval(syncClock, 30000);
+
+const serverTime = (localMs = Date.now()) => (localMs + clockOffsetMs) / 1000;
+
+// Only events while joined to a stream are logged; they're tagged with that stream's run.
+function logEvent(type, fields = {}) {
+  if (joinedStartedAt === null) return;
+  pendingEvents.push({ t: serverTime(), type, ...fields });
+}
+
+function flushLog(beacon = false) {
+  if (!pendingEvents.length || joinedStartedAt === null) return;
+  const body = JSON.stringify({ run: joinedStartedAt, client: clientId, events: pendingEvents });
+  pendingEvents = [];
+  if (beacon) navigator.sendBeacon("/log", body);
+  else fetch("/log", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+}
+setInterval(flushLog, 1000);
+addEventListener("pagehide", () => flushLog(true));
+
+// Position / buffer of the current player (p in the metrics: media seconds since stream start).
+function playbackFields() {
+  return {
+    p: video.currentTime,
+    buffer: player.getDashMetrics().getCurrentBufferLevel("video"),
+    dashjs_latency: player.getCurrentLiveLatency(),
+  };
+}
 
 // --- network trace selection ----------------------------------------------
 
@@ -78,6 +128,7 @@ $("join").onclick = () => join();
 
 async function join() {
   const id = ++joinId;
+  flushLog(); // send the previous run's remaining events before switching runs
   if (player) { player.reset(); player = null; }
   stalls = 0;
   joinedStartedAt = null;
@@ -93,6 +144,8 @@ async function join() {
     if (id !== joinId) return; // superseded by a newer join
     if (cfg.started && cfg.live_edge_s >= cfg.target_delay_s) {
       joinedStartedAt = cfg.started_at;
+      playState = "starting";
+      logEvent("join", { trace: $("trace").value, ua: navigator.userAgent });
       break;
     }
     $("status").textContent = cfg.started ? "waiting for live edge..." : "stream not started";
@@ -114,6 +167,15 @@ async function join() {
     if (r.type !== "MediaSegment") return;
     const ms = r.requestEndDate - r.requestStartDate;
     const mbps = (r.bytesTotal * 8) / (ms * 1000);
+    const rep = p.getBitrateInfoListFor("video")[r.quality];
+    logEvent("chunk", {
+      chunk: Number(r.url.match(/seg_(\d+)\.m4s/)[1]),
+      bytes: r.bytesTotal,
+      bitrate: rep ? rep.bitrate : null, // nominal bitrate of the representation (bps)
+      t_request: serverTime(r.requestStartDate.getTime()),
+      t_first_byte: serverTime(r.firstByteDate.getTime()),
+      t_done: serverTime(r.requestEndDate.getTime()),
+    });
     $("segment").textContent =
       `${r.url.split("/").pop()}: ${(r.bytesTotal / 1000).toFixed(0)} kB in ${ms} ms (${mbps.toFixed(2)} Mbps)`;
   });
@@ -121,11 +183,26 @@ async function join() {
   on(events.PLAYBACK_WAITING, () => {
     const atEnd = video.currentTime >= video.duration - 0.1; // fires just before "ended"
     if (!hasPlayed || video.seeking || atEnd) return;
+    if (playState === "stalled") return;
     stalls++;
+    playState = "stalled";
+    logEvent("stall_start", playbackFields());
     $("status").textContent = "stalled";
   });
-  on(events.PLAYBACK_PLAYING, () => { hasPlayed = true; $("status").textContent = "playing"; });
-  on(events.PLAYBACK_ENDED, () => { ended = true; $("status").textContent = "ended"; });
+  on(events.PLAYBACK_PLAYING, () => {
+    hasPlayed = true;
+    if (playState === "starting") logEvent("play_start", playbackFields());
+    if (playState === "stalled") logEvent("stall_end", playbackFields());
+    playState = "playing";
+    $("status").textContent = "playing";
+  });
+  on(events.PLAYBACK_ENDED, () => {
+    ended = true;
+    playState = "ended";
+    logEvent("ended", playbackFields());
+    flushLog();
+    $("status").textContent = "ended";
+  });
   on(events.ERROR, (e) => { $("status").textContent = `error: ${JSON.stringify(e.error)}`; });
 
   p.initialize(video, MANIFEST_URL, true);
@@ -150,6 +227,7 @@ setInterval(async () => {
     return;
   }
   const rtt = performance.now() - t0;
+  logEvent("ping", { rtt_ms: rtt });
   pingRtts.push(rtt);
   if (pingRtts.length > PING_WINDOW) pingRtts.shift();
   const avg = pingRtts.reduce((a, b) => a + b, 0) / pingRtts.length;
@@ -168,6 +246,7 @@ setInterval(async () => {
 
 setInterval(() => {
   if (!player || !player.isReady() || ended) return;
+  if (playState !== "starting") logEvent("playback", { state: playState, ...playbackFields() });
   $("position").textContent = `${video.currentTime.toFixed(2)} s`;
   $("latency").textContent = `${player.getCurrentLiveLatency().toFixed(2)} s`;
   $("buffer").textContent = `${player.getDashMetrics().getCurrentBufferLevel("video").toFixed(2)} s`;

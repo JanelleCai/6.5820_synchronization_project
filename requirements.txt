@@ -1,3 +1,5 @@
 imageio-ffmpeg
 fastapi
 uvicorn
+numpy
+matplotlib
