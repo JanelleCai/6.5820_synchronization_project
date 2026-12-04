@@ -49,3 +49,21 @@ $$
     $$
     D(t) = \frac{2}{N(N-1)}\sum_{i<j}|p_i(t)-p_j(t)|
     $$
+
+## how they're measured
+- experiments only record raw events, and the metrics are computed afterward from the log (so weights/parameters can be changed without rerunning the experiment)
+- each experiment *run* (ie. every time `POST /start` is called) is stored in a `jsonl` file, with one json event per line
+
+- the data that gets logged is listed in the table below. the events are logged on the *client*, stored in memory. once per second, `flushLog()` sends the whole list of logs to the server. this is a negligible amt of data (1% of the size of video download), but if it ends up being a concern it can likely be stored on the client then manually transferred
+
+| Event | When | Main fields |
+|---|---|---|
+| `join` | client joins the stream | `trace` |
+| `play_start` | first frame plays | `p` (playback position), `buffer` |
+| `playback` | every 250 ms | `state`, `p`, `buffer` |
+| `stall_start` / `stall_end` | rebuffering begins / ends | `p`, `buffer` |
+| `chunk` | each chunk download finishes | `chunk`, `bytes`, `bitrate`, `t_request`, `t_first_byte`, `t_done` |
+| `ping` | every second | `rtt_ms` |
+| `ended` | playback reaches the end | `p` |
+
+- then, `analysis/analyze.py` creates timeseries graph for L (liveness), S (fraction of synced pairs), D (synchronization magnitude), and cumulative rebuffering.
