@@ -119,7 +119,7 @@ The synchronization algorithm uses this table to select an appropriate next chun
 
 ## Streaming Client
 - the client requests chunks over HTTP (rather than the server continuously pushing video)
-- e.g. 
+- the baseline client will request specific chunks, as shown below: 
 ```
 GET /manifest.mpd (get the list of chunks)
 GET /init.m4s
@@ -127,6 +127,7 @@ GET /seg_00001.m4s
 GET /seg_00002.m4s
 GET /seg_00003.m4s
 ```
+- synced clients will send a GET request for a chunk without specifying which chunk
 - after the client downloads the segment, it adds it to the playback buffer, and decodes/displays frames at the appropriate timestamps
 - for livestreams, the client also periodically refreshes the manifest to discover newly available chunks.
 
