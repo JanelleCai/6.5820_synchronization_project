@@ -9,6 +9,9 @@ stream as live.
 Each client can also be assigned a network trace (see netsim.py): content requested
 under /c/{client}/ is paced according to that client's trace.
 
+GET /c/{client}/next-chunk is the synchronized path (see sync.py): the viewer reports its
+playback state in request headers and the server picks which chunk it gets next.
+
 Each POST /start begins a new run; clients report raw events to POST /log, which are
 written to results/<run>/events.jsonl (see eventlog.py). When a run ends, the server
 runs analysis/analyze.py on it (plots + summary in results/<run>/).
@@ -36,6 +39,7 @@ from fastapi.staticfiles import StaticFiles
 
 from eventlog import EventLog
 from netsim import NetworkEmulator, paced
+from sync import StreamClock, SyncController, parse_report
 
 ROOT = Path(__file__).resolve().parent.parent
 CLIENT_DIR = ROOT / "client"
@@ -75,6 +79,10 @@ class LiveStream:
         self.seg_duration = int(template.get("duration")) / int(template.get("timescale"))
         self.start_number = int(template.get("startNumber", "1"))
         self.num_segments = len(list(media_dir.glob("seg_*.m4s")))
+        self.sizes = tuple(self.chunk_path(self.start_number + k).stat().st_size for k in range(self.num_segments))
+        rep_el = self.static_mpd.getroot().find(f".//{_q('Representation')}")
+        self.mime_type = rep_el.get("mimeType", "video/mp4")
+        self.codecs = rep_el.get("codecs", "")
         self.total_duration = self.num_segments * self.seg_duration
         # How far behind the live edge clients should play (MPD suggestedPresentationDelay).
         self.target_delay = 3 * self.seg_duration
@@ -101,6 +109,15 @@ class LiveStream:
     @property
     def ended(self) -> bool:
         return self.started and self.live_edge() >= self.total_duration
+
+    def chunk_path(self, number: int) -> Path:
+        return self.media_dir / f"seg_{number:05d}.m4s"
+
+    def clock(self) -> StreamClock | None:
+        if self.started_at is None:
+            return None
+        return StreamClock(self.started_at.timestamp(), self.seg_duration, self.start_number,
+                           self.num_segments, self.target_delay, self.sizes)
 
     def is_available(self, number: int) -> bool:
         k = number - self.start_number
@@ -147,6 +164,8 @@ class LiveStream:
             "num_segments": self.num_segments,
             "total_duration_s": self.total_duration,
             "target_delay_s": self.target_delay,
+            "mime_type": self.mime_type,
+            "codecs": self.codecs,
         }
 
 
@@ -161,6 +180,7 @@ def create_app(
 ) -> FastAPI:
     stream = LiveStream(media_dir)
     network = NetworkEmulator(traces_dir, rtt_ms)
+    sync = SyncController()
 
     def analyze_run(run_dir: Path) -> None:
         # Separate process: keeps matplotlib out of the server and doesn't block it.
@@ -170,6 +190,7 @@ def create_app(
 
     def start_stream() -> None:
         stream.start()
+        sync.reset()
         log.new_run(stream.started_at, {**stream.config(), "rtt_ms": rtt_ms})
 
     if autostart:
@@ -229,14 +250,23 @@ def create_app(
         log.write([{"type": "network", "client": client, "trace": body["trace"]}])
         return {"client": client, "trace": body["trace"]}
 
-    async def send(client: str | None, data: bytes, media_type: str, headers: dict | None = None) -> Response:
-        """Send `data` to the client, paced by its trace if it has one."""
+    async def send(client: str | None, data: bytes, media_type: str, headers: dict | None = None,
+                   on_release=None) -> Response:
+        """Send `data` to the client, paced by its trace if it has one.
+
+        `on_release(server_ts)`, if given, is called right before the first byte leaves (after
+        any pacing wait) and returns extra headers; server_ts is server wall-clock seconds.
+        """
         send_times = network.schedule(client, len(data))
+        headers = dict(headers or {})
+        if send_times is not None:
+            # Hold the headers until the first packet would arrive, so time-to-first-byte includes the RTT.
+            await asyncio.sleep(max(send_times[0] - time.monotonic(), 0))
+            headers["Content-Length"] = str(len(data))
+        if on_release is not None:
+            headers.update(on_release(time.time()))
         if send_times is None:
             return Response(data, media_type=media_type, headers=headers)
-        # Hold the headers until the first packet would arrive, so time-to-first-byte includes the RTT.
-        await asyncio.sleep(max(send_times[0] - time.monotonic(), 0))
-        headers = {**(headers or {}), "Content-Length": str(len(data))}
         return StreamingResponse(paced(data, send_times), media_type=media_type, headers=headers)
 
     @app.get("/ping")
@@ -266,7 +296,55 @@ def create_app(
     async def media_segment(number: int, client: str | None = None):
         if not stream.is_available(number):
             raise HTTPException(404, f"segment {number} not available yet")
-        return await send(client, (media_dir / f"seg_{number:05d}.m4s").read_bytes(), "video/mp4")
+        return await send(client, stream.chunk_path(number).read_bytes(), "video/mp4")
+
+    # --- synchronized delivery ----------------------------------------------
+
+    @app.get("/next-chunk")
+    @app.get("/c/{client}/next-chunk")
+    async def next_chunk(request: Request, client: str | None = None):
+        """Server-chosen next chunk for this viewer (see sync.py). Held until it should be sent."""
+        arrival = time.time()  # before any hold or network queue
+        clock = stream.clock()
+        if clock is None:
+            raise HTTPException(503, "stream not started; POST /start first")
+        name = client or request.client.host
+        report = parse_report(request.headers)
+        sync.on_request(name, report, arrival)
+        while True:
+            decision = sync.choose(name, time.time(), clock)
+            if decision.chunk is None:
+                return Response(status_code=204, headers={**no_cache, "X-Stream-End": "1"})
+            wait = decision.wait_until - time.time()
+            if wait <= 0.005:
+                break
+            await asyncio.sleep(wait)
+            if stream.clock() != clock:  # restarted while holding
+                raise HTTPException(409, "stream restarted")
+        released = time.time()
+        data = stream.chunk_path(decision.chunk).read_bytes()
+
+        def on_release(server_ts: float) -> dict:
+            sync.commit(name, report.seq, decision, arrival, released, server_ts, len(data), clock)
+            st = sync.clients[name]
+            return {
+                "X-Chunk-Number": str(decision.chunk),
+                "X-Chunk-Start": f"{clock.chunk_start(decision.chunk):.6f}",
+                "X-Play-From": f"{decision.play_from:.6f}",
+                "X-Skipped": f"{decision.skipped:.6f}",
+                "X-Sync-Lag": f"{decision.lag:.6f}",
+                "X-Predicted-Download": f"{decision.predicted_download:.6f}",
+                "X-Server-Arrival-Ts": f"{arrival * 1000:.3f}",
+                "X-Server-Ts": f"{server_ts * 1000:.3f}",
+                "X-Clock-Offset": f"{(st.theta or 0) * 1000:.3f}",
+            }
+
+        return await send(client, data, "video/mp4", no_cache, on_release)
+
+    @app.get("/clients")
+    def clients(history: bool = False):
+        """Per-viewer sync state: position, buffer, lag vs the group point, offset, throughput."""
+        return sync.table(time.time(), stream.clock(), history)
 
     @app.get("/")
     def index():

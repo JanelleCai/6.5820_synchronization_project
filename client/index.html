@@ -3,17 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DASH Live Client</title>
+  <title>Live Client</title>
   <link rel="stylesheet" href="/client/style.css">
 </head>
 <body>
-  <h1>DASH live client (baseline)</h1>
+  <h1 id="title">Live client</h1>
 
   <video id="video" muted playsinline controls></video>
 
   <div class="controls">
     <label>Client <code id="client-id"></code></label>
     <label>Network <select id="trace"></select></label>
+    <label>Mode
+      <select id="mode">
+        <option value="sync">sync (server picks chunks)</option>
+        <option value="dash">dash (baseline)</option>
+      </select>
+    </label>
   </div>
 
   <div class="controls">
@@ -26,13 +32,15 @@
     <tr><th>Status</th><td id="status">idle</td></tr>
     <tr><th>Playback position</th><td id="position">-</td></tr>
     <tr><th>Live latency</th><td id="latency">-</td></tr>
+    <tr><th>Lag vs group point</th><td id="lag">-</td></tr>
     <tr><th>Buffer</th><td id="buffer">-</td></tr>
     <tr><th>Stalls</th><td id="stalls">0</td></tr>
+    <tr><th>Skipped</th><td id="skipped">-</td></tr>
+    <tr><th>Clock offset</th><td id="offset">-</td></tr>
     <tr><th>Last segment</th><td id="segment">-</td></tr>
     <tr><th>Ping RTT</th><td id="ping">-</td></tr>
   </table>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/dashjs/4.7.4/dash.all.min.js"></script>
-  <script src="/client/player.js"></script>
+  <script src="/client/common.js"></script>
 </body>
 </html>
