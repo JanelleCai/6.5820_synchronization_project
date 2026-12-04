@@ -254,3 +254,37 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - B can't sustain the bitrate (0.6 vs ~0.85 Mbps), so it gets ~20 skips (~19.6 s of the video skipped) and stalls between chunks. But each chunk starts within ±0.02 s of the group point once the restart delay has been learned (~20 ms). Baseline dash.js on the same link drifted 5 s → 14 s behind
 - with 1 s chunks B plays only the tail of each chunk it downloads. Smaller chunks (the proposal's next experiment) should cut how much it skips
 - the last chunk start of B once came in 0.36 s late; B was a background tab (timer throttling), so use separate windows for experiments
+
+## Experiment Logging and Analysis
+- raw events are logged during runs; metrics ([metrics.md](metrics.md)) are computed offline, so $\epsilon$, weights, etc. can change without rerunning
+- each `POST /start` begins a new run, logged to `results/<YYYYmmdd-HHMMSS>/events.jsonl` on the **server** machine (`--results` to change; `results/` is gitignored), including browser runs on other devices
+- browser clients (both modes; shared code in [client/common.js](../client/common.js), playback events in each mode's script) buffer events and send them every second to `POST /log` (unshaped, so reporting doesn't compete with video downloads; `sendBeacon` on page close). Events tagged with an older run (sent just before a restart) are dropped
+- **run end**: once the stream has ended (last chunk available), the run ends when every client that joined has logged `ended` or `leave`, or after a grace period (`--grace-s`, default 30 s) for clients that hang or vanish. Waiting for the stream to end first means late joiners can't find the run already over. The server then writes `run_end`, closes the file, and runs `analysis/analyze.py` on the run (`--no-analyze` to skip). A restart mid-run ends it with reason `restarted` (not analyzed)
+- all `t` values are server epoch seconds: the client estimates its clock offset against `GET /time` (lowest RTT of 5, re-synced every 30 s) and converts its timestamps
+
+| Event | Source | Fields (besides `t`, `type`, `client`) |
+| --- | --- | --- |
+| `stream_start` | server | stream config (`segment_duration_s`, `total_duration_s`, `target_delay_s`, ...), `rtt_ms` |
+| `network` | server | `trace` assigned to the client |
+| `join` | client | `mode` (`dash` / `sync`), `trace`, `ua` |
+| `play_start` | client | `p`, `buffer`, `dashjs_latency` (first frame played) |
+| `playback` | client, every 250 ms | `state` (`playing` / `stalled`), `p`, `buffer`, `dashjs_latency` |
+| `stall_start` / `stall_end` | client | `p`, `buffer`, `dashjs_latency` |
+| `chunk` | client | `chunk` number, `bytes`, `bitrate` (nominal), `t_request`, `t_first_byte`, `t_done` |
+| `ping` | client | `rtt_ms` |
+| `ended` | client | `p`, ... |
+| `leave` | client | page closed before playback ended |
+| `run_end` | server | `reason` (`all_ended` / `timeout` / `restarted`), `clients`, `unfinished` (joined but never ended/left) |
+
+- `p` = `video.currentTime` = media seconds since the stream start
+
+**analysis**
+```
+python analysis/analyze.py                         # latest run in results/ (also runs automatically when a run ends)
+python analysis/analyze.py results/<run> --epsilon 0.1 --from 5 --to 30
+```
+- writes `results/<run>/plots/metrics.png` ($L_i(t)$ per client + mean, $S(t)$, $D(t)$, cumulative rebuffering time per client) and `results/<run>/summary.json` (time averages over `--from`/`--to`, default the whole run)
+- warns if the run has no `run_end` (still running / server stopped) or had unfinished clients
+- $p_i(t)$ is linearly interpolated between a client's samples on a 0.1 s grid (`--dt`); a client only counts between its first and last sample
+- $E(t)$ = time since stream start, *not* capped at the video length: after the last chunk it keeps growing as if the stream continued, so $L_i$ stays meaningful while clients play out the end
+- $S$ and $D$ use the clients playing at each $t$ (need ≥ 2), computed by sorting positions (O(N log N), fine for many clients)

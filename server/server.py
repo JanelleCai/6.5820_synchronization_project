@@ -12,6 +12,10 @@ under /c/{client}/ is paced according to that client's trace.
 GET /c/{client}/next-chunk is the synchronized path (see sync.py): the viewer reports its
 playback state in request headers and the server picks which chunk it gets next.
 
+Each POST /start begins a new run; clients report raw events to POST /log, which are
+written to results/<run>/events.jsonl (see eventlog.py). When a run ends, the server
+runs analysis/analyze.py on it (plots + summary in results/<run>/).
+
 Usage (from repo root, venv active):
     python server/server.py                     # serve media/circles_30s/dash on :8000
     python server/server.py --autostart         # start the live clock immediately
@@ -20,6 +24,8 @@ Usage (from repo root, venv active):
 import argparse
 import asyncio
 import datetime as dt
+import json
+import subprocess
 import sys
 import threading
 import time
@@ -31,12 +37,14 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from eventlog import EventLog
 from netsim import NetworkEmulator, paced
 from sync import StreamClock, SyncController, parse_report
 
 ROOT = Path(__file__).resolve().parent.parent
 CLIENT_DIR = ROOT / "client"
 TRACES_DIR = ROOT / "traces"
+RESULTS_DIR = ROOT / "results"
 
 MPD_NS = "urn:mpeg:dash:schema:mpd:2011"
 ET.register_namespace("", MPD_NS)
@@ -161,21 +169,40 @@ class LiveStream:
         }
 
 
-def create_app(media_dir: Path, autostart: bool = False, traces_dir: Path = TRACES_DIR, rtt_ms: float = 20) -> FastAPI:
+def create_app(
+    media_dir: Path,
+    autostart: bool = False,
+    traces_dir: Path = TRACES_DIR,
+    rtt_ms: float = 20,
+    results_dir: Path = RESULTS_DIR,
+    grace_s: float = 30,
+    analyze: bool = True,
+) -> FastAPI:
     stream = LiveStream(media_dir)
-    if autostart:
-        stream.start()
     network = NetworkEmulator(traces_dir, rtt_ms)
     sync = SyncController()
+
+    def analyze_run(run_dir: Path) -> None:
+        # Separate process: keeps matplotlib out of the server and doesn't block it.
+        subprocess.Popen([sys.executable, str(ROOT / "analysis" / "analyze.py"), str(run_dir)])
+
+    log = EventLog(results_dir, grace_s, analyze_run if analyze else None)
+
+    def start_stream() -> None:
+        stream.start()
+        sync.reset()
+        log.new_run(stream.started_at, {**stream.config(), "rtt_ms": rtt_ms})
+
+    if autostart:
+        start_stream()
 
     app = FastAPI(title="DASH live simulation server")
     no_cache = {"Cache-Control": "no-store"}
 
     @app.post("/start")
     def start():
-        """(Re)start the simulated livestream from the first chunk."""
-        stream.start()
-        sync.reset()
+        """(Re)start the simulated livestream from the first chunk. Begins a new log run."""
+        start_stream()
         return stream.config()
 
     @app.get("/config")
@@ -186,6 +213,21 @@ def create_app(media_dir: Path, autostart: bool = False, traces_dir: Path = TRAC
     def server_time():
         """Server wall clock for DASH UTCTiming (urn:mpeg:dash:utc:http-iso:2014)."""
         return Response(_iso(dt.datetime.now(dt.timezone.utc)), media_type="text/plain", headers=no_cache)
+
+    @app.post("/log")
+    async def client_log(request: Request):
+        """Raw events from a client: {"run": <started_at>, "client": id, "events": [...]}.
+
+        Unshaped, so reporting doesn't compete with the client's video downloads. Events for
+        an older run (sent just before a restart) are dropped. The body is parsed by hand
+        because navigator.sendBeacon sends it as text/plain.
+        """
+        body = json.loads(await request.body())
+        if body.get("run") != log.run_id:
+            return {"logged": 0}
+        events = [{**e, "client": body["client"]} for e in body["events"]]
+        log.write(events)
+        return {"logged": len(events)}
 
     # --- network emulation ------------------------------------------------
 
@@ -205,6 +247,7 @@ def create_app(media_dir: Path, autostart: bool = False, traces_dir: Path = TRAC
             network.assign(client, body["trace"])
         except KeyError:
             raise HTTPException(400, f"unknown trace {body.get('trace')!r}")
+        log.write([{"type": "network", "client": client, "trace": body["trace"]}])
         return {"client": client, "trace": body["trace"]}
 
     async def send(client: str | None, data: bytes, media_type: str, headers: dict | None = None,
@@ -319,12 +362,15 @@ def main() -> None:
     parser.add_argument("--autostart", action="store_true", help="start the live clock on launch instead of waiting for POST /start")
     parser.add_argument("--traces", type=Path, default=TRACES_DIR, help="directory of Mahimahi (.mahi) traces")
     parser.add_argument("--rtt-ms", type=float, default=20, help="round-trip delay added for clients with a trace")
+    parser.add_argument("--results", type=Path, default=RESULTS_DIR, help="where run event logs are written")
+    parser.add_argument("--grace-s", type=float, default=30, help="after the stream ends, max wait for clients to finish before ending the run")
+    parser.add_argument("--no-analyze", action="store_true", help="don't run analysis/analyze.py when a run ends")
     args = parser.parse_args()
     if sys.platform == "win32":
         # Default Windows timer resolution (~15.6 ms) is too coarse for packet pacing.
         import ctypes
         ctypes.windll.winmm.timeBeginPeriod(1)
-    app = create_app(args.media, args.autostart, args.traces, args.rtt_ms)
+    app = create_app(args.media, args.autostart, args.traces, args.rtt_ms, args.results, args.grace_s, not args.no_analyze)
     uvicorn.run(app, host=args.host, port=args.port)
 
 

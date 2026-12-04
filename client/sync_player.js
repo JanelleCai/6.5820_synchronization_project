@@ -26,6 +26,7 @@ let clockOffsetMs = 0; // server clock - our clock, as estimated by the server
 let restart = null;      // {ref: ms when the restart could have begun, pos: media time}
 let startDelayMs = null; // newest measurement not yet reported
 let stalledSince = null;  // ms when the playhead last stopped moving, while it's stopped
+let playState = "idle";   // starting | playing | stalled | ended, as logged
 
 const nowMs = () => performance.timeOrigin + performance.now();
 
@@ -39,6 +40,9 @@ function rangeEndAt(t) {
 const isBuffered = (t) => rangeEndAt(t) !== null && rangeEndAt(t) - t > 0.04;
 const bufferAhead = () => Math.max((rangeEndAt(video.currentTime) ?? video.currentTime) - video.currentTime, 0);
 const isPlaying = () => started && !ended && !video.paused && !video.seeking && video.readyState >= 3;
+
+// Position / buffer for the event log (p in the metrics: media seconds since stream start).
+const playbackFields = () => ({ p: video.currentTime, buffer: bufferAhead() });
 
 function appendChunk(data) {
   return new Promise((resolve, reject) => {
@@ -61,6 +65,7 @@ function teardown() {
 
 async function join() {
   const id = ++joinId;
+  flushLog(); // send the previous run's remaining events before switching runs
   teardown();
   stalls = 0; skippedTotal = 0; ended = false; started = false; jumps = []; prev = null; seq = 0;
   restart = null; startDelayMs = null;
@@ -71,7 +76,12 @@ async function join() {
   while (true) {
     cfg = await getConfig();
     if (id !== joinId) return;
-    if (cfg.started) { joinedStartedAt = cfg.started_at; break; }
+    if (cfg.started) {
+      joinedStartedAt = cfg.started_at;
+      playState = "starting";
+      logEvent("join", { mode: MODE, trace: $("trace").value, ua: navigator.userAgent });
+      break;
+    }
     $("status").textContent = "stream not started";
     await sleep(250);
   }
@@ -161,6 +171,17 @@ async function fetchLoop(id, signal) {
     // Contiguous chunk arriving during a stall: playback restarts from its arrival.
     if (wasStalled && jumps.length === jumpsBefore && !restart) restart = { ref: prev.respEnd, pos: video.currentTime, kind: "stall" };
     skippedTotal += skipped;
+    logEvent("chunk", {
+      chunk,
+      bytes: data.byteLength,
+      bitrate: null, // single representation; no nominal bitrate in the sync path
+      t_request: serverTime(prev.clientTs),
+      t_first_byte: serverTime(prev.respStart),
+      t_done: serverTime(prev.respEnd),
+      play_from: playFrom,
+      skipped,
+      predicted_download: Number(res.headers.get("X-Predicted-Download")),
+    });
 
     const ms = prev.respEnd - prev.clientTs;
     const predicted = Number(res.headers.get("X-Predicted-Download")) * 1000;
@@ -234,14 +255,30 @@ setInterval(() => {
 video.addEventListener("waiting", () => {
   if (!started || ended || video.seeking) return;
   if (jumps.length && isBuffered(jumps[0].to) && jumps[0].at - video.currentTime < 0.25) return; // planned skip
+  if (playState === "stalled") return;
   stalls++;
+  playState = "stalled";
+  logEvent("stall_start", playbackFields());
   $("status").textContent = "stalled";
 });
-video.addEventListener("playing", () => { if (started) $("status").textContent = "playing"; });
-video.addEventListener("ended", () => { ended = true; $("status").textContent = "ended"; });
+video.addEventListener("playing", () => {
+  if (!started) return;
+  if (playState === "starting") logEvent("play_start", playbackFields());
+  if (playState === "stalled") logEvent("stall_end", playbackFields());
+  playState = "playing";
+  $("status").textContent = "playing";
+});
+video.addEventListener("ended", () => {
+  ended = true;
+  playState = "ended";
+  logEvent("ended", playbackFields());
+  flushLog();
+  $("status").textContent = "ended";
+});
 
 setInterval(() => {
   if (!started || ended || !cfg) return;
+  if (playState !== "starting") logEvent("playback", { state: playState, ...playbackFields() });
   const serverNow = (nowMs() + clockOffsetMs) / 1000;
   const liveEdge = Math.min(serverNow - Date.parse(joinedStartedAt) / 1000, cfg.total_duration_s);
   const latency = liveEdge - video.currentTime;

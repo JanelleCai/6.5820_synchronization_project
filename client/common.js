@@ -19,6 +19,50 @@ let joinId = 0;             // bumps on each join, so an older pending join give
 const getConfig = async () => (await fetch("/config")).json();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// --- experiment event log -----------------------------------------------------
+// Raw events go to the server (POST /log, unshaped) and are written to results/<run>/events.jsonl;
+// analysis/analyze.py computes the metrics from them. Event times are on the server clock (epoch
+// seconds), so events from different devices line up. The mode script logs its playback events
+// and defines `ended`.
+
+let logClockOffsetMs = 0; // server clock - local clock (separate from sync_player.js's estimate)
+let pendingEvents = [];
+
+// NTP-style offset estimate against the unshaped GET /time, keeping the lowest-RTT sample.
+async function syncClock(samples = 5) {
+  let best = null;
+  for (let k = 0; k < samples; k++) {
+    const t0 = Date.now();
+    const server = Date.parse(await (await fetch("/time", { cache: "no-store" })).text());
+    const t1 = Date.now();
+    if (!best || t1 - t0 < best.rtt) best = { rtt: t1 - t0, offset: server - (t0 + t1) / 2 };
+  }
+  logClockOffsetMs = best.offset;
+}
+syncClock();
+setInterval(syncClock, 30000);
+
+const serverTime = (localMs = Date.now()) => (localMs + logClockOffsetMs) / 1000;
+
+// Only events while joined to a stream are logged; they're tagged with that stream's run.
+function logEvent(type, fields = {}) {
+  if (joinedStartedAt === null) return;
+  pendingEvents.push({ t: serverTime(), type, ...fields });
+}
+
+function flushLog(beacon = false) {
+  if (!pendingEvents.length || joinedStartedAt === null) return;
+  const body = JSON.stringify({ run: joinedStartedAt, client: clientId, events: pendingEvents });
+  pendingEvents = [];
+  if (beacon) navigator.sendBeacon("/log", body);
+  else fetch("/log", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+}
+setInterval(flushLog, 1000);
+addEventListener("pagehide", () => {
+  if (!ended) logEvent("leave"); // so the server doesn't wait out the grace period for us
+  flushLog(true);
+});
+
 // --- mode -------------------------------------------------------------------
 
 $("mode").value = MODE;
@@ -103,6 +147,7 @@ setInterval(async () => {
     return;
   }
   const rtt = performance.now() - t0;
+  logEvent("ping", { rtt_ms: rtt });
   pingRtts.push(rtt);
   if (pingRtts.length > PING_WINDOW) pingRtts.shift();
   const avg = pingRtts.reduce((a, b) => a + b, 0) / pingRtts.length;

@@ -1,5 +1,5 @@
 // Baseline DASH client: stock dash.js live playback with ABR and live catch-up disabled.
-// Shared UI (client id, trace, start/restart, rejoin watcher) lives in common.js.
+// Shared UI (client id, trace, start/restart, rejoin watcher) and the event log live in common.js.
 
 const MANIFEST_URL = `/c/${clientId}/manifest.mpd`;
 
@@ -13,9 +13,20 @@ const PLAYER_SETTINGS = {
 let player = null;
 let stalls = 0;
 let ended = false;          // freeze stats once the stream ends (live latency keeps growing otherwise)
+let playState = "idle";     // starting | playing | stalled | ended, as logged
+
+// Position / buffer of the current player (p in the metrics: media seconds since stream start).
+function playbackFields() {
+  return {
+    p: video.currentTime,
+    buffer: player.getDashMetrics().getCurrentBufferLevel("video"),
+    dashjs_latency: player.getCurrentLiveLatency(),
+  };
+}
 
 async function join() {
   const id = ++joinId;
+  flushLog(); // send the previous run's remaining events before switching runs
   if (player) { player.reset(); player = null; }
   stalls = 0;
   joinedStartedAt = null;
@@ -31,6 +42,8 @@ async function join() {
     if (id !== joinId) return; // superseded by a newer join
     if (cfg.started && cfg.live_edge_s >= cfg.target_delay_s) {
       joinedStartedAt = cfg.started_at;
+      playState = "starting";
+      logEvent("join", { mode: MODE, trace: $("trace").value, ua: navigator.userAgent });
       break;
     }
     $("status").textContent = cfg.started ? "waiting for live edge..." : "stream not started";
@@ -52,6 +65,15 @@ async function join() {
     if (r.type !== "MediaSegment") return;
     const ms = r.requestEndDate - r.requestStartDate;
     const mbps = (r.bytesTotal * 8) / (ms * 1000);
+    const rep = p.getBitrateInfoListFor("video")[r.quality];
+    logEvent("chunk", {
+      chunk: Number(r.url.match(/seg_(\d+)\.m4s/)[1]),
+      bytes: r.bytesTotal,
+      bitrate: rep ? rep.bitrate : null, // nominal bitrate of the representation (bps)
+      t_request: serverTime(r.requestStartDate.getTime()),
+      t_first_byte: serverTime(r.firstByteDate.getTime()),
+      t_done: serverTime(r.requestEndDate.getTime()),
+    });
     $("segment").textContent =
       `${r.url.split("/").pop()}: ${(r.bytesTotal / 1000).toFixed(0)} kB in ${ms} ms (${mbps.toFixed(2)} Mbps)`;
   });
@@ -59,11 +81,26 @@ async function join() {
   on(events.PLAYBACK_WAITING, () => {
     const atEnd = video.currentTime >= video.duration - 0.1; // fires just before "ended"
     if (!hasPlayed || video.seeking || atEnd) return;
+    if (playState === "stalled") return;
     stalls++;
+    playState = "stalled";
+    logEvent("stall_start", playbackFields());
     $("status").textContent = "stalled";
   });
-  on(events.PLAYBACK_PLAYING, () => { hasPlayed = true; $("status").textContent = "playing"; });
-  on(events.PLAYBACK_ENDED, () => { ended = true; $("status").textContent = "ended"; });
+  on(events.PLAYBACK_PLAYING, () => {
+    hasPlayed = true;
+    if (playState === "starting") logEvent("play_start", playbackFields());
+    if (playState === "stalled") logEvent("stall_end", playbackFields());
+    playState = "playing";
+    $("status").textContent = "playing";
+  });
+  on(events.PLAYBACK_ENDED, () => {
+    ended = true;
+    playState = "ended";
+    logEvent("ended", playbackFields());
+    flushLog();
+    $("status").textContent = "ended";
+  });
   on(events.ERROR, (e) => { $("status").textContent = `error: ${JSON.stringify(e.error)}`; });
 
   p.initialize(video, MANIFEST_URL, true);
@@ -71,6 +108,7 @@ async function join() {
 
 setInterval(() => {
   if (!player || !player.isReady() || ended) return;
+  if (playState !== "starting") logEvent("playback", { state: playState, ...playbackFields() });
   const latency = player.getCurrentLiveLatency();
   $("position").textContent = `${video.currentTime.toFixed(2)} s`;
   $("latency").textContent = `${latency.toFixed(2)} s`;
