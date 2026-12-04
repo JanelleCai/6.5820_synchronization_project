@@ -30,6 +30,13 @@ python analysis/analyze.py results/<run> --epsilon 0.2
 
 Details: [documentation/server_client.md](documentation/server_client.md) (design, logging) and [documentation/metrics.md](documentation/metrics.md) (metric definitions).
 
+## Headless experiments
+Run many clients (each group with its own emulated network, either mode) in headless Chrome from a config file, with a fresh server per run:
+```
+python experiments/run.py experiments/configs/dash_vs_sync.yaml
+```
+Needs Google Chrome installed. Results go to `results/<name>/<timestamp>/` (`summary.csv` + one directory per run). Config format and outputs: [documentation/experiments.md](documentation/experiments.md).
+
 ## Run the tests
 ```
 python -m unittest discover tests
