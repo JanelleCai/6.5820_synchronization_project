@@ -9,7 +9,7 @@ analysis/analyze.py computes the metrics.
 Usage (from repo root, venv active):
     python experiments/run.py experiments/configs/dash_vs_sync.yaml
     python experiments/run.py <config> --dry-run                     # print the resolved runs only
-    python experiments/run.py <config> --only mode=sync,seed=1 --headed
+    python experiments/run.py <config> --only mode=sync,repeat=1 --headed
 
 Output: results/<name>/<YYYYmmdd-HHMMSS>/
     config.yaml                  the config as given
@@ -31,7 +31,6 @@ import datetime as dt
 import itertools
 import json
 import platform
-import random
 import re
 import shutil
 import socket
@@ -91,7 +90,7 @@ def sweep_points(sweep: dict) -> list[dict]:
     return [{k: p[k] for k in keys} for p in points]
 
 
-def resolve_clients(cfg: dict, point: dict, rng: random.Random) -> list[dict]:
+def resolve_clients(cfg: dict, point: dict) -> list[dict]:
     defaults = {"mode": "sync", "join_at_s": 0, "params": {}, **cfg.get("defaults", {})}
     clients, groups = [], set()
     for g in cfg["clients"]:
@@ -109,12 +108,9 @@ def resolve_clients(cfg: dict, point: dict, rng: random.Random) -> list[dict]:
         if g["mode"] not in ("dash", "sync"):
             raise SystemExit(f"group {name!r}: mode must be dash or sync, got {g['mode']!r}")
         for n in range(1, g["count"] + 1):
-            join = g["join_at_s"]
-            if isinstance(join, dict):  # {uniform: [a, b]}
-                join = rng.uniform(*join["uniform"])
             clients.append({
                 "id": f"{name}-{n}", "group": name, "mode": g["mode"], "trace": g["trace"],
-                "join_at_s": float(join), "params": dict(g["params"]),
+                "join_at_s": float(g["join_at_s"]), "params": dict(g["params"]),
             })
     return clients
 
@@ -122,10 +118,9 @@ def resolve_clients(cfg: dict, point: dict, rng: random.Random) -> list[dict]:
 def plan_runs(cfg: dict) -> list[dict]:
     runs = []
     for i, point in enumerate(sweep_points(cfg.get("sweep") or {"repeat": [1]})):
-        rng = random.Random(point.get("seed", i))
         label = "_".join(f"{k}={v}" for k, v in point.items())
         runs.append({"index": i, "name": f"{i:03d}_{label}", "sweep": point,
-                     "clients": resolve_clients(cfg, point, rng)})
+                     "clients": resolve_clients(cfg, point)})
     return runs
 
 
@@ -295,6 +290,8 @@ def summary_row(run: dict, summary: dict, health: dict) -> dict:
         row[k] = summary[k]
     row["stall_count"] = sum(summary["stall_count"].values())
     row["stall_time_s"] = sum(summary["stall_time_s"].values())
+    row["skip_count"] = sum(summary["skip_count"].values())
+    row["skipped_s"] = sum(summary["skipped_s"].values())
     by_group: dict[str, list[str]] = {}
     for c in run["clients"]:
         by_group.setdefault(c["group"], []).append(c["id"])
@@ -302,6 +299,7 @@ def summary_row(run: dict, summary: dict, health: dict) -> dict:
         ids = [i for i in ids if i in summary["L_per_client_s"]]  # clients that never played are missing
         row[f"{g}_L_mean_s"] = sum(summary["L_per_client_s"][i] for i in ids) / len(ids) if ids else None
         row[f"{g}_stall_time_s"] = sum(summary["stall_time_s"][i] for i in ids) / len(ids) if ids else None
+        row[f"{g}_skipped_s"] = sum(summary["skipped_s"][i] for i in ids) / len(ids) if ids else None
     row["unfinished"] = " ".join((summary.get("run_end") or {}).get("unfinished", []))
     row["health_warnings"] = len(health_warnings(health))
     return row
