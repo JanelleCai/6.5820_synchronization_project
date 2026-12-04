@@ -65,7 +65,10 @@ function flushLog(beacon = false) {
   else fetch("/log", { method: "POST", headers: { "Content-Type": "application/json" }, body });
 }
 setInterval(flushLog, 1000);
-addEventListener("pagehide", () => flushLog(true));
+addEventListener("pagehide", () => {
+  if (!ended) logEvent("leave"); // so the server doesn't wait out the grace period for us
+  flushLog(true);
+});
 
 // Position / buffer of the current player (p in the metrics: media seconds since stream start).
 function playbackFields() {

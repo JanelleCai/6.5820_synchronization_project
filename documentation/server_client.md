@@ -207,6 +207,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - raw events are logged during runs; metrics ([metrics.md](metrics.md)) are computed offline, so $\epsilon$, weights, etc. can change without rerunning
 - each `POST /start` begins a new run, logged to `results/<YYYYmmdd-HHMMSS>/events.jsonl` on the **server** machine (`--results` to change; `results/` is gitignored), including browser runs on other devices
 - browser clients buffer events and send them every second to `POST /log` (unshaped, so reporting doesn't compete with video downloads; `sendBeacon` on page close). Events tagged with an older run (sent just before a restart) are dropped
+- **run end**: once the stream has ended (last chunk available), the run ends when every client that joined has logged `ended` or `leave`, or after a grace period (`--grace-s`, default 30 s) for clients that hang or vanish. Waiting for the stream to end first means late joiners can't find the run already over. The server then writes `run_end`, closes the file, and runs `analysis/analyze.py` on the run (`--no-analyze` to skip). A restart mid-run ends it with reason `restarted` (not analyzed)
 - all `t` values are server epoch seconds: the client estimates its clock offset against `GET /time` (lowest RTT of 5, re-synced every 30 s) and converts its timestamps
 
 | Event | Source | Fields (besides `t`, `type`, `client`) |
@@ -220,15 +221,18 @@ python server/server.py --autostart  # start the live clock on launch instead of
 | `chunk` | client | `chunk` number, `bytes`, `bitrate` (nominal), `t_request`, `t_first_byte`, `t_done` |
 | `ping` | client | `rtt_ms` |
 | `ended` | client | `p`, ... |
+| `leave` | client | page closed before playback ended |
+| `run_end` | server | `reason` (`all_ended` / `timeout` / `restarted`), `clients`, `unfinished` (joined but never ended/left) |
 
 - `p` = `video.currentTime` = media seconds since the stream start
 
 **analysis**
 ```
-python analysis/analyze.py                         # latest run in results/
+python analysis/analyze.py                         # latest run in results/ (also runs automatically when a run ends)
 python analysis/analyze.py results/<run> --epsilon 0.1 --from 5 --to 30
 ```
-- writes `results/<run>/plots/metrics.png` ($L_i(t)$ per client + mean, $S(t)$, $D(t)$, cumulative stall time per client) and `results/<run>/summary.json` (time averages over `--from`/`--to`, default the whole run)
+- writes `results/<run>/plots/metrics.png` ($L_i(t)$ per client + mean, $S(t)$, $D(t)$, cumulative rebuffering time per client) and `results/<run>/summary.json` (time averages over `--from`/`--to`, default the whole run)
+- warns if the run has no `run_end` (still running / server stopped) or had unfinished clients
 - $p_i(t)$ is linearly interpolated between a client's samples on a 0.1 s grid (`--dt`); a client only counts between its first and last sample
 - $E(t)$ = time since stream start, *not* capped at the video length: after the last chunk it keeps growing as if the stream continued, so $L_i$ stays meaningful while clients play out the end
 - $S$ and $D$ use the clients playing at each $t$ (need ≥ 2), computed by sorting positions (O(N log N), fine for many clients)

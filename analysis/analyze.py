@@ -50,6 +50,11 @@ def pair_stats(positions: np.ndarray, epsilon: float) -> tuple[float, float]:
 
 def analyze(run_dir: Path, epsilon: float, dt: float, t_from: float | None, t_to: float | None) -> dict:
     events = load_events(run_dir)
+    run_end = next((e for e in events if e["type"] == "run_end"), None)
+    if run_end is None:
+        print(f"warning: {run_dir.name} has no run_end (still running, or the server was stopped); analyzing partial log")
+    elif run_end["unfinished"]:
+        print(f"warning: {run_dir.name} ended by {run_end['reason']}; clients that never finished: {run_end['unfinished']}")
     start = next(e for e in events if e["type"] == "stream_start")
     t0, total = start["t"], start["total_duration_s"]
 
@@ -107,6 +112,7 @@ def analyze(run_dir: Path, epsilon: float, dt: float, t_from: float | None, t_to
         L_mean_clients = np.nanmean(L, axis=0)  # mean over playing clients at each t
     summary = {
         "run": run_dir.name,
+        "run_end": run_end and {k: run_end[k] for k in ("reason", "unfinished")},
         "clients": len(clients),
         "epsilon_s": epsilon,
         "window_s": [lo, hi],
@@ -141,9 +147,9 @@ def plot(run_dir, t, clients, L, L_mean, S, D, rebuf, epsilon, total) -> None:
     ax_s.set_ylabel(f"synced pairs $S$\n($\\epsilon$ = {epsilon:g} s)")
 
     ax_d.plot(t, D, color="tab:red")
-    ax_d.set_ylabel("mean pairwise\ndiff $D$ (s)")
+    ax_d.set_ylabel("mean pairwise\ndelay diff $D$ (s)")
 
-    ax_r.set_ylabel("cumulative\nstall time (s)")
+    ax_r.set_ylabel("cumulative\nrebuffering time (s)")
     ax_r.set_xlabel("time since stream start (s)")
     if not many:
         ax_r.legend(fontsize="small", ncol=4)

@@ -10,7 +10,8 @@ Each client can also be assigned a network trace (see netsim.py): content reques
 under /c/{client}/ is paced according to that client's trace.
 
 Each POST /start begins a new run; clients report raw events to POST /log, which are
-written to results/<run>/events.jsonl (see eventlog.py, analysis/analyze.py).
+written to results/<run>/events.jsonl (see eventlog.py). When a run ends, the server
+runs analysis/analyze.py on it (plots + summary in results/<run>/).
 
 Usage (from repo root, venv active):
     python server/server.py                     # serve media/circles_30s/dash on :8000
@@ -21,6 +22,7 @@ import argparse
 import asyncio
 import datetime as dt
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -154,10 +156,17 @@ def create_app(
     traces_dir: Path = TRACES_DIR,
     rtt_ms: float = 20,
     results_dir: Path = RESULTS_DIR,
+    grace_s: float = 30,
+    analyze: bool = True,
 ) -> FastAPI:
     stream = LiveStream(media_dir)
     network = NetworkEmulator(traces_dir, rtt_ms)
-    log = EventLog(results_dir)
+
+    def analyze_run(run_dir: Path) -> None:
+        # Separate process: keeps matplotlib out of the server and doesn't block it.
+        subprocess.Popen([sys.executable, str(ROOT / "analysis" / "analyze.py"), str(run_dir)])
+
+    log = EventLog(results_dir, grace_s, analyze_run if analyze else None)
 
     def start_stream() -> None:
         stream.start()
@@ -276,12 +285,14 @@ def main() -> None:
     parser.add_argument("--traces", type=Path, default=TRACES_DIR, help="directory of Mahimahi (.mahi) traces")
     parser.add_argument("--rtt-ms", type=float, default=20, help="round-trip delay added for clients with a trace")
     parser.add_argument("--results", type=Path, default=RESULTS_DIR, help="where run event logs are written")
+    parser.add_argument("--grace-s", type=float, default=30, help="after the stream ends, max wait for clients to finish before ending the run")
+    parser.add_argument("--no-analyze", action="store_true", help="don't run analysis/analyze.py when a run ends")
     args = parser.parse_args()
     if sys.platform == "win32":
         # Default Windows timer resolution (~15.6 ms) is too coarse for packet pacing.
         import ctypes
         ctypes.windll.winmm.timeBeginPeriod(1)
-    app = create_app(args.media, args.autostart, args.traces, args.rtt_ms, args.results)
+    app = create_app(args.media, args.autostart, args.traces, args.rtt_ms, args.results, args.grace_s, not args.no_analyze)
     uvicorn.run(app, host=args.host, port=args.port)
 
 
