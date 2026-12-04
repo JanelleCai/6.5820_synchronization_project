@@ -25,7 +25,7 @@ Each **Start stream** / **Restart experiment** begins a new run. Clients (both m
 
 To re-analyze a run (e.g. with a different sync tolerance):
 ```
-python analysis/analyze.py results/<run> --epsilon 0.2
+python scripts/analyze.py results/<run> --epsilon 0.2
 ```
 
 Details: [documentation/server_client.md](documentation/server_client.md) (design, logging) and [documentation/metrics.md](documentation/metrics.md) (metric definitions).

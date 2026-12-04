@@ -4,7 +4,7 @@ Every run starts a fresh server and fresh Chrome processes, opens one page per c
 (the real client page: ?mode=dash|sync, ?client=<group>-<n>, ?trace=<group's trace>),
 POSTs /start, clicks Join on each page at its join time, and waits for the server to end
 the run. The clients' own event logging (POST /log → events.jsonl) records the run;
-analysis/analyze.py computes the metrics.
+scripts/analyze.py computes the metrics.
 
 Usage (from repo root, venv active):
     python experiments/run.py experiments/configs/dash_vs_sync.yaml
@@ -17,7 +17,7 @@ Output: results/<name>/<YYYYmmdd-HHMMSS>/
     runs/<NNN>_<k>=<v>_.../
         run.json                 resolved clients (id, group, mode, trace, join time, params) + metadata
         events.jsonl             raw event log (server + clients)
-        summary.json, plots/     from analysis/analyze.py
+        summary.json, plots/     from scripts/analyze.py
         server_history.json      sync decisions (GET /clients?history=true; empty for dash)
         network.json             trace assignments at the end of the run
         health.json              per client: timer lateness, dropped frames (overload check)
@@ -45,7 +45,7 @@ import yaml
 from playwright.async_api import Browser, Page, async_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "analysis"))
+sys.path.insert(0, str(ROOT / "scripts"))
 import analyze  # noqa: E402
 
 HEALTH_JS = (Path(__file__).parent / "health.js").read_text()

@@ -3,7 +3,7 @@
 Every event is a JSON object with at least `t` (server epoch seconds) and `type`.
 Clients timestamp their own events and convert them to the server clock (they
 estimate the offset via GET /time), so all events in a run share one clock.
-Metrics are computed offline from these logs by analysis/analyze.py.
+Metrics are computed offline from these logs by scripts/analyze.py.
 
 A run ends (a `run_end` event is written and the file closed) once the stream has
 ended (its last chunk is available) and either every client that joined has logged

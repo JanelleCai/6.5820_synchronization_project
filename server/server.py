@@ -14,7 +14,7 @@ playback state in request headers and the server picks which chunk it gets next.
 
 Each POST /start begins a new run; clients report raw events to POST /log, which are
 written to results/<run>/events.jsonl (see eventlog.py). When a run ends, the server
-runs analysis/analyze.py on it (plots + summary in results/<run>/).
+runs scripts/analyze.py on it (plots + summary in results/<run>/).
 
 Usage (from repo root, venv active):
     python server/server.py                     # serve media/circles_30s/dash on :8000
@@ -184,7 +184,7 @@ def create_app(
 
     def analyze_run(run_dir: Path) -> None:
         # Separate process: keeps matplotlib out of the server and doesn't block it.
-        subprocess.Popen([sys.executable, str(ROOT / "analysis" / "analyze.py"), str(run_dir)])
+        subprocess.Popen([sys.executable, str(ROOT / "scripts" / "analyze.py"), str(run_dir)])
 
     log = EventLog(results_dir, grace_s, analyze_run if analyze else None)
 
@@ -364,7 +364,7 @@ def main() -> None:
     parser.add_argument("--rtt-ms", type=float, default=20, help="round-trip delay added for clients with a trace")
     parser.add_argument("--results", type=Path, default=RESULTS_DIR, help="where run event logs are written")
     parser.add_argument("--grace-s", type=float, default=30, help="after the stream ends, max wait for clients to finish before ending the run")
-    parser.add_argument("--no-analyze", action="store_true", help="don't run analysis/analyze.py when a run ends")
+    parser.add_argument("--no-analyze", action="store_true", help="don't run scripts/analyze.py when a run ends")
     args = parser.parse_args()
     if sys.platform == "win32":
         # Default Windows timer resolution (~15.6 ms) is too coarse for packet pacing.

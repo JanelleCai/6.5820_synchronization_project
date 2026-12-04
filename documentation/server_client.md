@@ -181,6 +181,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 **traces**
 - [traces/](../traces/) holds Mahimahi traces (`.mahi`): one line per 1500 B packet delivery opportunity (ms); the trace repeats with period = last timestamp
 - `flat_12mbps.mahi` (`1`: one packet every 1 ms) and `flat_0.6mbps.mahi` (`20`: one packet every 20 ms)
+- `oboe*.mahi`: real video sessions from the Oboe dataset; source, conversion and stats in [traces.md](traces.md)
 - for reference, the 30 s test video averages ~0.85 Mbps (max ~1.0 Mbps per chunk), so 12 Mbps plays smoothly and 0.6 Mbps steadily falls behind
 - add a trace by dropping a `.mahi` file into `traces/` (e.g. a pset3 trace rescaled with `scale_trace.py`) and restarting the server
 
@@ -259,7 +260,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - raw events are logged during runs; metrics ([metrics.md](metrics.md)) are computed offline, so $\epsilon$, weights, etc. can change without rerunning
 - each `POST /start` begins a new run, logged to `results/<YYYYmmdd-HHMMSS>/events.jsonl` on the **server** machine (`--results` to change; `results/` is gitignored), including browser runs on other devices
 - browser clients (both modes; shared code in [client/common.js](../client/common.js), playback events in each mode's script) buffer events and send them every second to `POST /log` (unshaped, so reporting doesn't compete with video downloads; `sendBeacon` on page close). Events tagged with an older run (sent just before a restart) are dropped
-- **run end**: once the stream has ended (last chunk available), the run ends when every client that joined has logged `ended` or `leave`, or after a grace period (`--grace-s`, default 30 s) for clients that hang or vanish. Waiting for the stream to end first means late joiners can't find the run already over. The server then writes `run_end`, closes the file, and runs `analysis/analyze.py` on the run (`--no-analyze` to skip). A restart mid-run ends it with reason `restarted` (not analyzed)
+- **run end**: once the stream has ended (last chunk available), the run ends when every client that joined has logged `ended` or `leave`, or after a grace period (`--grace-s`, default 30 s) for clients that hang or vanish. Waiting for the stream to end first means late joiners can't find the run already over. The server then writes `run_end`, closes the file, and runs `scripts/analyze.py` on the run (`--no-analyze` to skip). A restart mid-run ends it with reason `restarted` (not analyzed)
 - all `t` values are server epoch seconds: the client estimates its clock offset against `GET /time` (lowest RTT of 5, re-synced every 30 s) and converts its timestamps
 
 | Event | Source | Fields (besides `t`, `type`, `client`) |
@@ -280,8 +281,8 @@ python server/server.py --autostart  # start the live clock on launch instead of
 
 **analysis**
 ```
-python analysis/analyze.py                         # latest run in results/ (also runs automatically when a run ends)
-python analysis/analyze.py results/<run> --epsilon 0.1 --from 5 --to 30
+python scripts/analyze.py                         # latest run in results/ (also runs automatically when a run ends)
+python scripts/analyze.py results/<run> --epsilon 0.1 --from 5 --to 30
 ```
 - writes `results/<run>/plots/metrics.png` ($L_i(t)$ per client + mean, $S(t)$, $D(t)$, cumulative rebuffering time per client) and `results/<run>/summary.json` (time averages over `--from`/`--to`, default the whole run)
 - warns if the run has no `run_end` (still running / server stopped) or had unfinished clients

@@ -21,7 +21,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- experiment event log -----------------------------------------------------
 // Raw events go to the server (POST /log, unshaped) and are written to results/<run>/events.jsonl;
-// analysis/analyze.py computes the metrics from them. Event times are on the server clock (epoch
+// scripts/analyze.py computes the metrics from them. Event times are on the server clock (epoch
 // seconds), so events from different devices line up. The mode script logs its playback events
 // and defines `ended`.
 

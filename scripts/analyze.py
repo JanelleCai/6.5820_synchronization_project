@@ -11,8 +11,8 @@ samples, on a uniform grid; a client counts only between its first and last samp
 not before it joins / starts playing, or after it ends / leaves).
 
 Usage (from repo root, venv active):
-    python analysis/analyze.py                      # latest run in results/
-    python analysis/analyze.py results/20261203-141502 --epsilon 0.1
+    python scripts/analyze.py                      # latest run in results/
+    python scripts/analyze.py results/20261203-141502 --epsilon 0.1
 """
 
 import argparse

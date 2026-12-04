@@ -1,6 +1,6 @@
 # Headless Experiments
 
-Run many viewers without opening browser windows by hand: [experiments/run.py](../experiments/run.py) drives real Google Chrome through Playwright, headless. Each viewer is the real client page (dash.js baseline or the sync MSE client), so decoding, MSE behavior and timing are the browser's own, as in the demo. Metrics come from the clients' normal event logging ([server_client.md](server_client.md#experiment-logging-and-analysis)) and [analysis/analyze.py](../analysis/analyze.py).
+Run many viewers without opening browser windows by hand: [experiments/run.py](../experiments/run.py) drives real Google Chrome through Playwright, headless. Each viewer is the real client page (dash.js baseline or the sync MSE client), so decoding, MSE behavior and timing are the browser's own, as in the demo. Metrics come from the clients' normal event logging ([server_client.md](server_client.md#experiment-logging-and-analysis)) and [scripts/analyze.py](../scripts/analyze.py).
 
 ```
 pip install -r requirements.txt     # adds playwright + pyyaml; uses the installed Chrome, no `playwright install` needed

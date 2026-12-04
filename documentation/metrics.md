@@ -66,4 +66,4 @@ $$
 | `ping` | every second | `rtt_ms` |
 | `ended` | playback reaches the end | `p` |
 
-- then, `analysis/analyze.py` creates timeseries graph for L (liveness), S (fraction of synced pairs), D (synchronization magnitude), and cumulative rebuffering.
+- then, `scripts/analyze.py` creates timeseries graph for L (liveness), S (fraction of synced pairs), D (synchronization magnitude), and cumulative rebuffering.
