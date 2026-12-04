@@ -1,0 +1,48 @@
+# Baseline dash.js vs the synchronized client: fast viewers plus a slow viewer that can't
+# sustain the video bitrate (~0.85 Mbps), and one late joiner.
+# Run: python experiments/run.py experiments/configs/dash_vs_sync.yaml
+name: dash_vs_sync
+description: 3 fast + 1 slow viewer (+1 late joiner), baseline vs sync
+
+# One run per combination. The first key varies fastest, so runs interleave
+# (dash, sync, dash, sync, ...) and slow drift on the machine doesn't favor one mode.
+# Values are referenced below as ${key}. `seed` also seeds random choices (join_at_s: {uniform}).
+sweep:
+  mode: [dash, sync]
+  seed: [1, 2]
+
+server:
+  media: media/circles_30s/dash
+  rtt_ms: 20
+  port: 8100        # not 8000, so a dev server can keep running
+  grace_s: 30       # after the stream ends, max wait for clients to finish (a slow dash
+                    # client plays out ~15 s after the stream ends)
+
+browser:
+  channel: chrome   # installed Google Chrome; Playwright's bundled Chromium has no H.264
+  headless: true    # --headed overrides
+  clients_per_browser: 10
+
+# Defaults for every group; a group can override any of them.
+defaults:
+  mode: ${mode}
+  join_at_s: 0      # seconds after POST /start; or {uniform: [a, b]} for a random time per client
+  params: {}        # extra URL query params, e.g. {ahead: 1.0} (sync client request threshold)
+
+# Every client in a group uses the group's trace (traces/<name>.mahi, or none = unshaped).
+# Client ids are <group>-<n>.
+clients:
+  - group: fast
+    count: 3
+    trace: flat_12mbps
+  - group: slow
+    count: 1
+    trace: flat_0.6mbps
+  - group: late
+    count: 1
+    trace: flat_12mbps
+    join_at_s: {uniform: [5, 8]}
+
+analysis:
+  epsilon_s: 0.1    # sync tolerance for S
+  # from_s / to_s: averaging window (s since stream start); default the whole run
