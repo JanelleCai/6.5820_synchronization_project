@@ -174,7 +174,8 @@ async function fetchLoop(id, signal) {
     logEvent("chunk", {
       chunk,
       bytes: data.byteLength,
-      bitrate: null, // single representation; no nominal bitrate in the sync path
+      // The sync path always sends the server's fixed representation (nominal bitrate, bps).
+      bitrate: cfg.representations.find((r) => r.id === cfg.fixed_rep)?.bandwidth ?? null,
       t_request: serverTime(prev.clientTs),
       t_first_byte: serverTime(prev.respStart),
       t_done: serverTime(prev.respEnd),

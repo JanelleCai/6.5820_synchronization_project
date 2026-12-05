@@ -19,13 +19,13 @@ The default client is the synchronized one (`?mode=sync`): the server picks ever
 Step-by-step testing of the synchronized client (two viewers, what to expect, AP setup): [documentation/testing_sync.md](documentation/testing_sync.md).
 
 ## Results
-Each **Start stream** / **Restart experiment** begins a new run. Clients (both modes) send their events to the server, which logs them to `results/<run>/events.jsonl`. Once every viewer has finished (or 30 s after the stream ends), the server writes:
-- `results/<run>/plots/metrics.png`: live delay, synced pairs, mean pairwise delay difference, and rebuffering over time
+Each **Start stream** / **Restart experiment** begins a new run. Clients (both modes) send their events to the server, which logs them to `results/<run>/artifacts/events.jsonl`. Once every viewer has finished (or 30 s after the stream ends), the server writes:
+- `results/<run>/metrics.png`: live delay, synced pairs, mean pairwise delay difference, and rebuffering over time
 - `results/<run>/summary.json`: averages over the run
 
 To re-analyze a run (e.g. with a different sync tolerance):
 ```
-python analysis/analyze.py results/<run> --epsilon 0.2
+python scripts/analyze.py results/<run> --epsilon 0.2
 ```
 
 Details: [documentation/server_client.md](documentation/server_client.md) (design, logging) and [documentation/metrics.md](documentation/metrics.md) (metric definitions).

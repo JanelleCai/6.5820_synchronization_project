@@ -1,6 +1,6 @@
 # Headless Experiments
 
-Run many viewers without opening browser windows by hand: [experiments/run.py](../experiments/run.py) drives real Google Chrome through Playwright, headless. Each viewer is the real client page (dash.js baseline or the sync MSE client), so decoding, MSE behavior and timing are the browser's own, as in the demo. Metrics come from the clients' normal event logging ([server_client.md](server_client.md#experiment-logging-and-analysis)) and [analysis/analyze.py](../analysis/analyze.py).
+Run many viewers without opening browser windows by hand: [experiments/run.py](../experiments/run.py) drives real Google Chrome through Playwright, headless. Each viewer is the real client page (dash.js baseline or the sync MSE client), so decoding, MSE behavior and timing are the browser's own, as in the demo. Metrics come from the clients' normal event logging ([server_client.md](server_client.md#experiment-logging-and-analysis)) and [scripts/analyze.py](../scripts/analyze.py).
 
 ```
 pip install -r requirements.txt     # adds playwright + pyyaml; uses the installed Chrome, no `playwright install` needed
@@ -10,18 +10,20 @@ python experiments/run.py <config> --only mode=sync,repeat=1 --headed  # one run
 ```
 
 ## Config
-Example: [experiments/configs/dash_vs_sync.yaml](../experiments/configs/dash_vs_sync.yaml).
+Examples:
+- [experiments/configs/dash_vs_sync.yaml](../experiments/configs/dash_vs_sync.yaml): baseline dash.js vs the sync client
+- [experiments/configs/dash_variants.yaml](../experiments/configs/dash_variants.yaml): `sweep: {mode: [dash, dash-abr, dash-catchup, dash-abr-catchup]}` on the bitrate ladder (`server.media: media/circles_30s_ladder/dash`)
 
 | Key | Meaning |
 | --- | --- |
 | `name` | results go to `results/<name>/<timestamp>/` |
 | `sweep` | `{key: [values]}`; one run per combination. The **first key varies fastest**, so with `mode` first, runs interleave dash / sync. Values are used elsewhere as `${key}` |
 | `sweep.repeat` | a key used nowhere else just labels runs: `repeat: [1, 2, 3]` runs every combination 3 times |
-| `server` | `media`, `rtt_ms`, `port` (default 8100, so a dev server on 8000 can keep running), `grace_s` (default 30) |
+| `server` | `media` (e.g. `media/circles_30s_ladder/dash` for ABR), `fixed_rep` (representation for clients that don't adapt; default the highest bitrate), `rtt_ms`, `port` (default 8100, so a dev server on 8000 can keep running), `grace_s` (default 30) |
 | `browser` | `channel` (`chrome`: Playwright's bundled Chromium has no H.264), `headless`, `clients_per_browser` (clients per Chrome process) |
 | `defaults` | defaults for every group: `mode`, `join_at_s`, `params` |
 | `clients` | list of groups, see below |
-| `analysis` | `epsilon_s`, `dt`, `from_s`, `to_s` (passed to `analyze.py`) |
+| `analysis` | `epsilon_s`, `dt`, `from_s`, `to_s` (passed to `analyze.py`); `compare_group` (e.g. `slow`): in `compare.png`, the live delay, rebuffering and skipped panels show only that group's clients (`--group` when redrawing) |
 
 Client group:
 
@@ -30,9 +32,9 @@ Client group:
 | `group` | name; clients are `<group>-1`, `<group>-2`, ... (unique) |
 | `count` | number of clients |
 | `trace` | **one** trace for the whole group (`traces/<name>.mahi`, or `none`). A list is rejected: use one group per trace |
-| `mode` | `dash` or `sync` (usually `${mode}` from `defaults`) |
+| `mode` | `sync`, `dash`, `dash-abr`, `dash-catchup` or `dash-abr-catchup` (usually `${mode}` from `defaults`) |
 | `join_at_s` | seconds after `POST /start` that Join is clicked (default 0: everyone joins at the start) |
-| `params` | extra URL query parameters, e.g. `{ahead: 1.0}` for the sync client's request threshold |
+| `params` | extra URL query parameters: sync client `ahead` (request threshold, s); dash-catchup modes `max_drift` (s); see [server_client.md](server_client.md) |
 
 ## What a run does
 1. Start a fresh server (`server.py --port <port> --no-analyze`), so no state carries over between runs.
@@ -42,20 +44,24 @@ Client group:
 5. Wait for the server's `run_end` (every client ended, or `grace_s` after the stream ended).
 6. Save the server's `/clients?history=true` and `/network`, stop Chrome and the server, run `analyze.py`.
 
+After the last run, the runner writes `compare.png`. To redraw it (and every run's outputs), e.g. with another sync tolerance: `python scripts/analyze.py results/<name>/<timestamp> --epsilon 0.2`.
+
 ## Output
 ```
 results/<name>/<timestamp>/
   config.yaml              the config as given
-  summary.csv              one row per run: sweep values, L / S / D means, stalls, skips, per-group L / stall time / skipped content, unfinished clients, health warnings
+  summary.csv              one row per run: sweep values, L / S / D means, stalls, skips, per-group L / stall time / skipped content / mean bitrate / bitrate switches, unfinished clients, health warnings
+  compare.png              all runs overlaid, one color per run: live delay (every client thin + the run's mean bold; or only `compare_group`'s clients), S, D (all clients), rebuffering and skipped content (every client, or only `compare_group`)
   runs/<NNN>_<key>=<value>_.../
-    run.json               resolved clients (id, group, mode, trace, join time, params), git commit, Chrome version, run_end
-    events.jsonl           raw event log
-    summary.json, plots/   analyze.py output
-    server_history.json    sync decisions per chunk (empty for dash)
-    network.json           trace assignments
-    health.json            per client: timer lateness (p50 / p99 / max), dropped / total frames
-    server.log             server output
-    console.log            browser console errors and failed requests (with URL)
+    summary.json, metrics.png  analyze.py output
+    artifacts/             everything else: the run's raw files
+      run.json             resolved clients (id, group, mode, trace, join time, params), git commit, Chrome version, run_end
+      events.jsonl         raw event log
+      server_history.json  sync decisions per chunk (empty for dash)
+      network.json         trace assignments
+      health.json          per client: timer lateness (p50 / p99 / max), dropped / total frames
+      server.log           server output
+      console.log          browser console errors and failed requests (with URL)
 ```
 
 ## Health check

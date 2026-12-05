@@ -1,0 +1,39 @@
+# dash.js variants (baseline, ABR, live catch-up, ABR + catch-up) and the sync client. Fast viewers plus a slow
+# viewer on 0.6 Mbps; every viewer in a run uses the same mode.
+# Run: python experiments/run.py experiments/configs/dash_variants.yaml
+#
+# Uses the Big Buck Bunny ladder: same 5 bitrates as circles, capped VBR (documentation/create_new_video.md).
+# Modes without ABR (and sync) get only the server's fixed representation (default: the highest, 3 Mbps).
+name: dash_variants_bbb
+description: dash / dash-abr / dash-catchup / dash-abr-catchup / sync on the bitrate ladder, 3 fast + 1 slow viewer (Big Buck Bunny, capped VBR)
+
+sweep:
+  mode: [dash, dash-abr, dash-catchup, dash-abr-catchup, sync]
+
+server:
+  media: media/bbb_30s_ladder/dash
+  # fixed_rep: "4"  # representation for modes without ABR (default: highest bitrate)
+  rtt_ms: 20
+  port: 8100
+  grace_s: 30
+
+browser:
+  channel: chrome
+  headless: true
+  clients_per_browser: 10
+
+defaults:
+  mode: ${mode}
+  join_at_s: 0
+  params: {}        # e.g. {max_drift: 5} lets the catch-up modes seek to the live point
+
+clients:
+  - group: fast
+    count: 3
+    trace: flat_12mbps
+  - group: slow
+    count: 1
+    trace: flat_0.6mbps
+
+analysis:
+  epsilon_s: 0.1

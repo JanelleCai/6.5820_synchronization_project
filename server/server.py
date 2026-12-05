@@ -13,8 +13,8 @@ GET /c/{client}/next-chunk is the synchronized path (see sync.py): the viewer re
 playback state in request headers and the server picks which chunk it gets next.
 
 Each POST /start begins a new run; clients report raw events to POST /log, which are
-written to results/<run>/events.jsonl (see eventlog.py). When a run ends, the server
-runs analysis/analyze.py on it (plots + summary in results/<run>/).
+written to results/<run>/artifacts/events.jsonl (see eventlog.py). When a run ends, the server
+runs scripts/analyze.py on it (plots + summary in results/<run>/).
 
 Usage (from repo root, venv active):
     python server/server.py                     # serve media/circles_30s/dash on :8000
@@ -25,6 +25,7 @@ import argparse
 import asyncio
 import datetime as dt
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -64,25 +65,67 @@ def _duration(seconds: float) -> str:
     return f"PT{seconds:.3f}S"
 
 
+def _fill(template: str, rep_id: str, number: int | None = None) -> str:
+    """Expand a SegmentTemplate name: $RepresentationID$, $Number$ / $Number%05d$."""
+    def sub(m: re.Match) -> str:
+        if m[1] == "RepresentationID":
+            return rep_id
+        if m[1] == "Number" and number is not None:
+            return (m[2] or "%d") % number
+        raise ValueError(f"unsupported template field {m[0]} in {template}")
+    return re.sub(r"\$(\w+)(%0\d+d)?\$", sub, template)
+
+
 class LiveStream:
     """Simulated livestream over prerecorded DASH chunks.
 
     Segment numbering follows the MPD SegmentTemplate: segment `start_number + k`
     covers media time [k*d, (k+1)*d) and becomes available at
     `started_at + (k+1)*d`, i.e. once it would have been fully encoded live.
+
+    The MPD can have several representations (bitrates; see scripts/make_chunks.py --ladder),
+    all with the same segment timing. One of them, `fixed_rep` (default: the highest bitrate),
+    is the stream for clients that don't adapt: the sync path, and dash clients without ABR
+    (they get an MPD with only that representation, `live_mpd(fixed_only=True)`).
     """
 
-    def __init__(self, media_dir: Path):
+    def __init__(self, media_dir: Path, fixed_rep: str | None = None):
         self.media_dir = media_dir
         self.static_mpd = ET.parse(media_dir / "manifest.mpd")
-        template = self.static_mpd.getroot().find(f".//{_q('SegmentTemplate')}")
+        reps = {}  # id -> Representation element
+        for aset in self.static_mpd.getroot().iter(_q("AdaptationSet")):
+            for rep_el in aset.iter(_q("Representation")):
+                reps[rep_el.get("id")] = rep_el
+        self.reps = sorted(reps, key=lambda r: int(reps[r].get("bandwidth", 0)))
+        self.fixed_rep = fixed_rep if fixed_rep is not None else self.reps[-1]
+        if self.fixed_rep not in reps:
+            raise SystemExit(f"--fixed-rep {fixed_rep!r}: no such representation (have {self.reps})")
+        rep_el = reps[self.fixed_rep]
+        template = rep_el.find(_q("SegmentTemplate"))
+        if template is None:
+            template = self.static_mpd.getroot().find(f".//{_q('SegmentTemplate')}")
         self.seg_duration = int(template.get("duration")) / int(template.get("timescale"))
         self.start_number = int(template.get("startNumber", "1"))
-        self.num_segments = len(list(media_dir.glob("seg_*.m4s")))
-        self.sizes = tuple(self.chunk_path(self.start_number + k).stat().st_size for k in range(self.num_segments))
-        rep_el = self.static_mpd.getroot().find(f".//{_q('Representation')}")
         self.mime_type = rep_el.get("mimeType", "video/mp4")
         self.codecs = rep_el.get("codecs", "")
+        self.rep_info = [{"id": r, "bandwidth": int(reps[r].get("bandwidth", 0)),
+                          "width": int(reps[r].get("width", 0)), "height": int(reps[r].get("height", 0))}
+                         for r in self.reps]
+
+        # Every servable file name -> ("init", rep) or ("seg", rep, number). Assumes all
+        # representations share the fixed rep's numbering (true for ffmpeg's DASH output).
+        self.files: dict[str, tuple] = {}
+        self.num_segments = 0
+        while (media_dir / _fill(template.get("media"), self.fixed_rep, self.start_number + self.num_segments)).exists():
+            self.num_segments += 1
+        for r in self.reps:
+            t = reps[r].find(_q("SegmentTemplate"))
+            t = template if t is None else t
+            self.files[_fill(t.get("initialization"), r)] = ("init", r)
+            for k in range(self.num_segments):
+                self.files[_fill(t.get("media"), r, self.start_number + k)] = ("seg", r, self.start_number + k)
+        self._paths = {v: media_dir / name for name, v in self.files.items()}
+        self.sizes = tuple(self.chunk_path(self.start_number + k).stat().st_size for k in range(self.num_segments))
         self.total_duration = self.num_segments * self.seg_duration
         # How far behind the live edge clients should play (MPD suggestedPresentationDelay).
         self.target_delay = 3 * self.seg_duration
@@ -110,8 +153,11 @@ class LiveStream:
     def ended(self) -> bool:
         return self.started and self.live_edge() >= self.total_duration
 
-    def chunk_path(self, number: int) -> Path:
-        return self.media_dir / f"seg_{number:05d}.m4s"
+    def chunk_path(self, number: int, rep: str | None = None) -> Path:
+        return self._paths[("seg", rep or self.fixed_rep, number)]
+
+    def init_path(self, rep: str | None = None) -> Path:
+        return self._paths[("init", rep or self.fixed_rep)]
 
     def clock(self) -> StreamClock | None:
         if self.started_at is None:
@@ -127,11 +173,19 @@ class LiveStream:
 
     # --- manifest ---------------------------------------------------------
 
-    def live_mpd(self) -> bytes:
-        """Rewrite ffmpeg's static MPD into a dynamic (live) one."""
+    def live_mpd(self, fixed_only: bool = False) -> bytes:
+        """Rewrite ffmpeg's static MPD into a dynamic (live) one.
+
+        fixed_only: keep only the fixed representation (for clients that don't adapt).
+        """
         tree = ET.ElementTree(ET.fromstring(ET.tostring(self.static_mpd.getroot())))
         mpd = tree.getroot()
         now = dt.datetime.now(dt.timezone.utc)
+        if fixed_only:
+            for aset in mpd.iter(_q("AdaptationSet")):
+                for rep_el in aset.findall(_q("Representation")):
+                    if rep_el.get("id") != self.fixed_rep:
+                        aset.remove(rep_el)
 
         mpd.set("type", "dynamic")
         mpd.set("availabilityStartTime", _iso(self.started_at))
@@ -164,8 +218,10 @@ class LiveStream:
             "num_segments": self.num_segments,
             "total_duration_s": self.total_duration,
             "target_delay_s": self.target_delay,
-            "mime_type": self.mime_type,
+            "mime_type": self.mime_type,  # of the fixed representation
             "codecs": self.codecs,
+            "representations": self.rep_info,  # lowest bitrate first
+            "fixed_rep": self.fixed_rep,
         }
 
 
@@ -177,14 +233,15 @@ def create_app(
     results_dir: Path = RESULTS_DIR,
     grace_s: float = 30,
     analyze: bool = True,
+    fixed_rep: str | None = None,
 ) -> FastAPI:
-    stream = LiveStream(media_dir)
+    stream = LiveStream(media_dir, fixed_rep)
     network = NetworkEmulator(traces_dir, rtt_ms)
     sync = SyncController()
 
     def analyze_run(run_dir: Path) -> None:
         # Separate process: keeps matplotlib out of the server and doesn't block it.
-        subprocess.Popen([sys.executable, str(ROOT / "analysis" / "analyze.py"), str(run_dir)])
+        subprocess.Popen([sys.executable, str(ROOT / "scripts" / "analyze.py"), str(run_dir)])
 
     log = EventLog(results_dir, grace_s, analyze_run if analyze else None)
 
@@ -281,22 +338,26 @@ def create_app(
 
     @app.get("/manifest.mpd")
     @app.get("/c/{client}/manifest.mpd")
-    async def manifest(client: str | None = None):
+    async def manifest(client: str | None = None, fixed: bool = False):
+        """Live MPD; ?fixed=1 lists only the fixed representation (clients without ABR)."""
         if not stream.started:
             raise HTTPException(503, "stream not started; POST /start first")
-        return await send(client, stream.live_mpd(), "application/dash+xml", no_cache)
+        return await send(client, stream.live_mpd(fixed), "application/dash+xml", no_cache)
 
-    @app.get("/init.m4s")
-    @app.get("/c/{client}/init.m4s")
-    async def init_segment(client: str | None = None):
-        return await send(client, (media_dir / "init.m4s").read_bytes(), "video/mp4")
-
-    @app.get("/seg_{number:int}.m4s")
-    @app.get("/c/{client}/seg_{number:int}.m4s")
-    async def media_segment(number: int, client: str | None = None):
+    @app.get("/{name}.m4s")
+    @app.get("/c/{client}/{name}.m4s")
+    async def media_file(name: str, client: str | None = None):
+        """Init and media segments, named as in the MPD's SegmentTemplate. init.m4s is always
+        the fixed representation's init segment (the sync client asks for it by that name)."""
+        kind = ("init", stream.fixed_rep) if name == "init" else stream.files.get(f"{name}.m4s")
+        if kind is None:
+            raise HTTPException(404, f"no such file {name}.m4s")
+        if kind[0] == "init":
+            return await send(client, stream.init_path(kind[1]).read_bytes(), "video/mp4")
+        _, rep, number = kind
         if not stream.is_available(number):
             raise HTTPException(404, f"segment {number} not available yet")
-        return await send(client, stream.chunk_path(number).read_bytes(), "video/mp4")
+        return await send(client, stream.chunk_path(number, rep).read_bytes(), "video/mp4")
 
     # --- synchronized delivery ----------------------------------------------
 
@@ -364,13 +425,15 @@ def main() -> None:
     parser.add_argument("--rtt-ms", type=float, default=20, help="round-trip delay added for clients with a trace")
     parser.add_argument("--results", type=Path, default=RESULTS_DIR, help="where run event logs are written")
     parser.add_argument("--grace-s", type=float, default=30, help="after the stream ends, max wait for clients to finish before ending the run")
-    parser.add_argument("--no-analyze", action="store_true", help="don't run analysis/analyze.py when a run ends")
+    parser.add_argument("--no-analyze", action="store_true", help="don't run scripts/analyze.py when a run ends")
+    parser.add_argument("--fixed-rep", help="representation id for clients that don't adapt (sync, dash without ABR); default: highest bitrate")
     args = parser.parse_args()
     if sys.platform == "win32":
         # Default Windows timer resolution (~15.6 ms) is too coarse for packet pacing.
         import ctypes
         ctypes.windll.winmm.timeBeginPeriod(1)
-    app = create_app(args.media, args.autostart, args.traces, args.rtt_ms, args.results, args.grace_s, not args.no_analyze)
+    app = create_app(args.media, args.autostart, args.traces, args.rtt_ms, args.results, args.grace_s,
+                     not args.no_analyze, args.fixed_rep)
     uvicorn.run(app, host=args.host, port=args.port)
 
 

@@ -1,6 +1,9 @@
 // Shared by both clients: client id, network trace selection, stream controls, auto-rejoin.
-// The mode script (player.js = dash.js baseline, sync_player.js = server-synchronized MSE client)
+// The mode script (player.js = dash.js, sync_player.js = server-synchronized MSE client)
 // defines `join()`, which the buttons and the restart watcher below call.
+//
+// Modes (?mode=): sync (default); dash (baseline: no ABR, no live catch-up); dash-abr,
+// dash-catchup, dash-abr-catchup (dash.js with those features on, see player.js).
 //
 // Each client has an id (?client=, random per page load if absent) and requests content under
 // /c/{id}/, so the server can pace it by the network trace selected for this client (?trace=).
@@ -9,7 +12,9 @@ const params = new URLSearchParams(location.search);
 // A generated id is never written to the URL: copying / duplicating the tab would otherwise
 // give two tabs the same id, and they'd share one trace on the server.
 const clientId = params.get("client") || `c-${Math.random().toString(36).slice(2, 6)}`;
-const MODE = params.get("mode") === "dash" ? "dash" : "sync";
+const MODES = ["sync", "dash", "dash-abr", "dash-catchup", "dash-abr-catchup"];
+const MODE = MODES.includes(params.get("mode")) ? params.get("mode") : "sync";
+const IS_DASH = MODE.startsWith("dash");
 
 const video = document.getElementById("video");
 const $ = (id) => document.getElementById(id);
@@ -21,7 +26,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- experiment event log -----------------------------------------------------
 // Raw events go to the server (POST /log, unshaped) and are written to results/<run>/events.jsonl;
-// analysis/analyze.py computes the metrics from them. Event times are on the server clock (epoch
+// scripts/analyze.py computes the metrics from them. Event times are on the server clock (epoch
 // seconds), so events from different devices line up. The mode script logs its playback events
 // and defines `ended`.
 
@@ -66,7 +71,7 @@ addEventListener("pagehide", () => {
 // --- mode -------------------------------------------------------------------
 
 $("mode").value = MODE;
-$("title").textContent = MODE === "dash" ? "DASH live client (baseline)" : "Synchronized live client";
+$("title").textContent = IS_DASH ? `DASH live client (${MODE})` : "Synchronized live client";
 $("mode").onchange = () => {
   params.set("mode", $("mode").value);
   location.search = `?${params}`; // reload with the other client
@@ -165,7 +170,7 @@ setInterval(async () => {
 }, 1000);
 
 // Load the mode's player script.
-for (const src of MODE === "dash"
+for (const src of IS_DASH
   ? ["https://cdnjs.cloudflare.com/ajax/libs/dashjs/4.7.4/dash.all.min.js", "/client/player.js"]
   : ["/client/sync_player.js"]) {
   const s = document.createElement("script");

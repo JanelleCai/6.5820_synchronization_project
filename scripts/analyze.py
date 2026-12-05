@@ -1,8 +1,11 @@
 """Compute experiment metrics (documentation/metrics.md) from a run's raw event log.
 
-Reads results/<run>/events.jsonl and writes:
-    results/<run>/plots/metrics.png    L_i(t), S(t), D(t), cumulative rebuffering and skipped content per client
+Reads results/<run>/artifacts/events.jsonl and writes:
+    results/<run>/metrics.png          L_i(t), S(t), D(t), cumulative rebuffering and skipped content per client
     results/<run>/summary.json         time-averaged metrics + per-client stall and skip totals
+
+Given an experiment directory from experiments/run.py (one with runs/), it analyzes every run
+and also writes <experiment>/compare.png: all runs overlaid, one color per run.
 
 Time axis: seconds since the stream started, which is also the live edge E(t). E(t) keeps
 growing after the last chunk (as if the livestream continued), so L_i doesn't fall to 0
@@ -11,8 +14,9 @@ samples, on a uniform grid; a client counts only between its first and last samp
 not before it joins / starts playing, or after it ends / leaves).
 
 Usage (from repo root, venv active):
-    python analysis/analyze.py                      # latest run in results/
-    python analysis/analyze.py results/20261203-141502 --epsilon 0.1
+    python scripts/analyze.py                      # latest run in results/
+    python scripts/analyze.py results/20261203-141502 --epsilon 0.1
+    python scripts/analyze.py results/dash_variants/20261204-162432   # experiment: every run + compare.png
 """
 
 import argparse
@@ -31,8 +35,17 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = ROOT / "results"
 
 
+ARTIFACTS = "artifacts"  # a run's raw files (event log, server log, ...); results go next to it
+
+
+def events_file(run_dir: Path) -> Path:
+    """The run's event log (in artifacts/; runs from before artifacts/ have it at the top)."""
+    path = run_dir / ARTIFACTS / "events.jsonl"
+    return path if path.exists() else run_dir / "events.jsonl"
+
+
 def load_events(run_dir: Path) -> list[dict]:
-    with open(run_dir / "events.jsonl", encoding="utf-8") as f:
+    with open(events_file(run_dir), encoding="utf-8") as f:
         return sorted((json.loads(line) for line in f if line.strip()), key=lambda e: e["t"])
 
 
@@ -82,16 +95,18 @@ def frozen_intervals(playback: list[tuple[float, float, str]], total: float) -> 
     return out
 
 
-def skips(samples: list[tuple[float, float]], stalls: list[list[float]]) -> list[tuple[float, float]]:
+def skips(samples: list[tuple[float, float]], rates: list[float], stalls: list[list[float]]) -> list[tuple[float, float]]:
     """Forward jumps in p: (t, seconds of content skipped).
 
-    Between two samples p should advance by the elapsed time minus the time spent stalled;
-    anything beyond that was jumped over.
+    Between two samples p should advance by the time spent playing (elapsed minus stalled)
+    times the playback rate (dash.js live catch-up plays at 0.5x-1.5x); anything beyond that
+    was jumped over. When the rate changed between the samples, the higher rate is assumed, so
+    a rate change is never mistaken for a skip.
     """
     out = []
-    for (ta, pa), (tb, pb) in zip(samples, samples[1:]):
+    for (ta, pa), (tb, pb), ra, rb in zip(samples, samples[1:], rates, rates[1:]):
         stalled = sum(max(0.0, min(b, tb) - max(a, ta)) for a, b in stalls)
-        skipped = (pb - pa) - (tb - ta - stalled)
+        skipped = (pb - pa) - (tb - ta - stalled) * max(ra, rb)
         if skipped > MIN_SKIP_S:
             out.append((tb, skipped))
     return out
@@ -108,6 +123,15 @@ def merge_intervals(intervals: list[list[float]]) -> list[list[float]]:
 
 
 def analyze(run_dir: Path, epsilon: float, dt: float, t_from: float | None, t_to: float | None) -> dict:
+    """Metrics for one run: writes summary.json and metrics.png, returns the summary."""
+    summary, series = compute(run_dir, epsilon, dt, t_from, t_to)
+    plot(run_dir, epsilon=epsilon, **series)
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    return summary
+
+
+def compute(run_dir: Path, epsilon: float, dt: float, t_from: float | None, t_to: float | None) -> tuple[dict, dict]:
+    """(summary, time series for plotting) of one run."""
     events = load_events(run_dir)
     run_end = next((e for e in events if e["type"] == "run_end"), None)
     if run_end is None:
@@ -119,20 +143,31 @@ def analyze(run_dir: Path, epsilon: float, dt: float, t_from: float | None, t_to
 
     # Per-client playback samples (every event carrying a position) and stall intervals.
     samples = defaultdict(list)
+    rates = defaultdict(list)  # playback rate at each sample (1 unless the client logs `rate`)
     playback = defaultdict(list)  # periodic `playback` samples: (t, p, state)
     stalls = defaultdict(list)
     planned_skip = defaultdict(float)  # what the server told the sync client to skip (X-Skipped)
+    chunk_bitrates = defaultdict(list)  # nominal bitrate (bps) of each downloaded chunk, in order
+    at_end = set()  # clients that reached the last frame: later samples don't count
     for e in events:
         c = e.get("client")
-        if c is None:
+        if c is None or c in at_end:
             continue
+        if "p" in e and e["p"] >= total - END_MARGIN_S:
+            at_end.add(c)  # this sample still counts (playback reached the end here)
         if "p" in e:
             samples[c].append((e["t"] - t0, e["p"]))
+            rates[c].append(e.get("rate", 1.0))
         if e["type"] == "chunk" and e.get("skipped"):
             planned_skip[c] += e["skipped"]
+        if e["type"] == "chunk" and e.get("bitrate"):
+            chunk_bitrates[c].append(e["bitrate"])
         if e["type"] == "playback":
             playback[c].append((e["t"] - t0, e["p"], e["state"]))
-        if e["type"] == "stall_start":
+        if e["type"] == "stall_start" and e["p"] < total - END_MARGIN_S:
+            # At the end of the video there is nothing left to wait for. (dash.js sometimes
+            # misses the end of a live stream and sits "stalled" there, requesting a segment
+            # past the last one.)
             stalls[c].append([e["t"] - t0, None])
         elif e["type"] == "stall_end" and stalls[c] and stalls[c][-1][1] is None:
             stalls[c][-1][1] = e["t"] - t0
@@ -149,7 +184,7 @@ def analyze(run_dir: Path, epsilon: float, dt: float, t_from: float | None, t_to
         frozen = frozen_intervals(playback[c], total)
         unreported[c] = sum(not any(a < y and x < b for x, y in stalls[c]) for a, b in frozen)
         stalls[c] = [iv for iv in merge_intervals(stalls[c] + frozen) if iv[1] - iv[0] >= MIN_STALL_S]
-    jumps = {c: skips(samples[c], stalls[c]) for c in clients}
+    jumps = {c: skips(samples[c], rates[c], stalls[c]) for c in clients}
 
     t_end = max(s[-1][0] for s in samples.values())
     t = np.arange(0, t_end + dt, dt)
@@ -208,11 +243,14 @@ def analyze(run_dir: Path, epsilon: float, dt: float, t_from: float | None, t_to
         # Whole run, sync clients only: what the server asked for. skipped_s also includes the
         # few frames the decoder holds back at the end of the range it jumps from.
         "skipped_planned_s": {c: planned_skip[c] for c in clients},
+        # Whole run: nominal bitrate of the chunks each client downloaded, and how often it changed.
+        "bitrate_mean_kbps": {c: sum(b) / len(b) / 1000 if (b := chunk_bitrates[c]) else None for c in clients},
+        "bitrate_switches": {c: sum(x != y for x, y in zip(chunk_bitrates[c], chunk_bitrates[c][1:])) for c in clients},
     }
 
-    plot(run_dir, t, clients, L, L_mean_clients, S, D, rebuf, skipped, epsilon, total)
-    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2))
-    return summary
+    series = {"t": t, "clients": clients, "L": L, "L_mean": L_mean_clients, "S": S, "D": D,
+              "rebuf": rebuf, "skipped": skipped, "total": total}
+    return summary, series
 
 
 def plot(run_dir, t, clients, L, L_mean, S, D, rebuf, skipped, epsilon, total) -> None:
@@ -249,23 +287,107 @@ def plot(run_dir, t, clients, L, L_mean, S, D, rebuf, skipped, epsilon, total) -
         ax.axvline(total, color="gray", ls=":", lw=1)  # stream's last chunk becomes available
     fig.suptitle(f"{run_dir.name}: {len(clients)} clients")
     fig.tight_layout()
-    (run_dir / "plots").mkdir(exist_ok=True)
-    fig.savefig(run_dir / "plots" / "metrics.png", dpi=120)
+    fig.savefig(run_dir / "metrics.png", dpi=120)
     plt.close(fig)
+
+
+def run_label(run_dir: Path) -> str:
+    """The run's sweep values (from experiments/run.py's run.json), else its directory name."""
+    try:
+        sweep = json.loads((run_dir / ARTIFACTS / "run.json").read_text())["sweep"]
+        return ", ".join(f"{k}={v}" for k, v in sweep.items()) or run_dir.name
+    except (OSError, KeyError, ValueError):
+        return run_dir.name
+
+
+def group_clients(run_dir: Path, clients: list[str], group: str) -> list[int]:
+    """Indices of `clients` in client group `group` (from run.json, else ids "<group>-<n>")."""
+    try:
+        meta = json.loads((run_dir / ARTIFACTS / "run.json").read_text())
+        ids = {c["id"] for c in meta["clients"] if c["group"] == group}
+    except (OSError, KeyError, ValueError):
+        ids = {c for c in clients if c.rsplit("-", 1)[0] == group}
+    return [i for i, c in enumerate(clients) if c in ids]
+
+
+def compare(exp_dir: Path, epsilon: float, dt: float, t_from: float | None, t_to: float | None,
+            group: str | None = None) -> Path:
+    """Analyze every run of an experiment and overlay them in <exp_dir>/compare.png.
+
+    One color per run. Per-client panels (live delay, rebuffering, skipped content) draw every
+    client of a run in the run's color; the live delay panel adds the run's mean in bold. With
+    `group` (e.g. "slow"), those panels show only that group's clients; S and D still cover all.
+    """
+    run_dirs = sorted(d for d in (exp_dir / "runs").iterdir() if events_file(d).exists())
+    if not run_dirs:
+        raise SystemExit(f"{exp_dir}: no runs with an events.jsonl")
+    fig, axes = plt.subplots(5, 1, figsize=(11, 14), sharex=True)
+    ax_l, ax_s, ax_d, ax_r, ax_k = axes
+    colors = plt.get_cmap("tab10").colors
+    totals = set()
+    for n, run_dir in enumerate(run_dirs):
+        summary, s = compute(run_dir, epsilon, dt, t_from, t_to)
+        plot(run_dir, epsilon=epsilon, **s)  # refresh the run's own outputs too
+        (run_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+        color, t, label = colors[n % len(colors)], s["t"], run_label(run_dir)
+        if group is None:
+            alpha = max(0.15, min(0.6, 3 / len(s["clients"])))
+            for i in range(len(s["clients"])):
+                ax_l.plot(t, s["L"][i], color=color, lw=0.8, alpha=alpha)
+                ax_r.plot(t, s["rebuf"][i], color=color, lw=1, alpha=0.7)
+                ax_k.plot(t, s["skipped"][i], color=color, lw=1, alpha=0.7)
+            ax_l.plot(t, s["L_mean"], color=color, lw=2.2, label=label)
+        else:
+            for k, i in enumerate(group_clients(run_dir, s["clients"], group)):
+                ax_l.plot(t, s["L"][i], color=color, lw=1.8, label=label if k == 0 else None)
+                ax_r.plot(t, s["rebuf"][i], color=color, lw=1.8)
+                ax_k.plot(t, s["skipped"][i], color=color, lw=1.8)
+        ax_s.plot(t, s["S"], color=color, lw=1.4)
+        ax_d.plot(t, s["D"], color=color, lw=1.4)
+        totals.add(s["total"])
+
+    who = "all clients" if group is None else f"{group} clients"
+    ax_l.set_ylabel("live delay $L_i$ (s)\n" + ("(bold: mean over clients)" if group is None else f"({who})"))
+    ax_l.legend(fontsize="small", ncol=2)
+    ax_s.set_ylim(-0.05, 1.05)
+    ax_s.set_ylabel(f"synced pairs $S$\n($\\epsilon$ = {epsilon:g} s, all clients)")
+    ax_d.set_ylabel("mean pairwise\ndelay diff $D$ (s)\n(all clients)")
+    ax_r.set_ylabel(f"cumulative\nrebuffering time (s)\n({who})")
+    ax_k.set_ylabel(f"cumulative\ncontent skipped (s)\n({who})")
+    ax_k.set_xlabel("time since stream start (s)")
+    for ax in axes:
+        ax.grid(alpha=0.3)
+        for total in totals:
+            ax.axvline(total, color="gray", ls=":", lw=1)  # stream's last chunk becomes available
+    fig.suptitle(f"{exp_dir.parent.name}/{exp_dir.name}: {len(run_dirs)} runs (one color per run)")
+    fig.tight_layout()
+    out = exp_dir / "compare.png"
+    fig.savefig(out, dpi=120)
+    plt.close(fig)
+    return out
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run", type=Path, nargs="?", help="run directory (default: latest in results/)")
+    parser.add_argument("run", type=Path, nargs="?", help="run or experiment directory (default: latest run in results/)")
     parser.add_argument("--epsilon", type=float, default=0.1, help="sync tolerance for S (s)")
     parser.add_argument("--dt", type=float, default=0.1, help="time grid step (s)")
     parser.add_argument("--from", dest="t_from", type=float, help="averaging window start (s since stream start)")
     parser.add_argument("--to", dest="t_to", type=float, help="averaging window end (s since stream start)")
+    parser.add_argument("--group", help="experiment comparison: per-client panels show only this client group "
+                                        "(default: the config's analysis.compare_group, else all clients)")
     args = parser.parse_args()
-    run_dir = args.run or max(RESULTS_DIR.glob("*/events.jsonl")).parent
+    run_dir = args.run or max(RESULTS_DIR.glob(f"*/{ARTIFACTS}/events.jsonl")).parent.parent
+    if (run_dir / "runs").is_dir():  # an experiment from experiments/run.py
+        group = args.group
+        if group is None and (run_dir / "config.yaml").exists():
+            import yaml
+            group = (yaml.safe_load((run_dir / "config.yaml").read_text()).get("analysis") or {}).get("compare_group")
+        print(f"plot: {compare(run_dir, args.epsilon, args.dt, args.t_from, args.t_to, group)}")
+        return
     summary = analyze(run_dir, args.epsilon, args.dt, args.t_from, args.t_to)
     print(json.dumps(summary, indent=2))
-    print(f"plot: {run_dir / 'plots' / 'metrics.png'}")
+    print(f"plot: {run_dir / 'metrics.png'}")
 
 
 if __name__ == "__main__":
