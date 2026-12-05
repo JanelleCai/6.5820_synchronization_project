@@ -1,12 +1,22 @@
-// Baseline DASH client: stock dash.js live playback with ABR and live catch-up disabled.
-// Shared UI (client id, trace, start/restart, rejoin watcher) and the event log live in common.js.
+// DASH client: stock dash.js live playback. Shared UI (client id, trace, start/restart, rejoin
+// watcher) and the event log live in common.js.
+//
+// The mode picks the dash.js features (see common.js): `dash` is the baseline with both off.
+//   -abr      adaptive bitrate selection across the MPD's representations. Without it the client
+//             gets an MPD with only the server's fixed representation (?fixed=1), like the sync client.
+//   -catchup  live catch-up: plays at 0.5x-1.5x to steer the latency toward the target (3 s).
+//             ?max_drift=<s> also lets it seek to the live point when the latency is more than
+//             that above the target.
 
-const MANIFEST_URL = `/c/${clientId}/manifest.mpd`;
+const ABR = MODE.includes("abr");
+const CATCHUP = MODE.includes("catchup");
+const MANIFEST_URL = `/c/${clientId}/manifest.mpd${ABR ? "" : "?fixed=1"}`;
+const MAX_DRIFT = params.has("max_drift") ? Number(params.get("max_drift")) : NaN; // NaN = never seek
 
 const PLAYER_SETTINGS = {
   streaming: {
-    abr: { autoSwitchBitrate: { video: false } }, // no adaptive bitrate selection
-    liveCatchup: { enabled: false },              // no playback-rate catch-up to the live edge
+    abr: { autoSwitchBitrate: { video: ABR } },
+    liveCatchup: { enabled: CATCHUP, maxDrift: MAX_DRIFT },
   },
 };
 
@@ -19,6 +29,7 @@ let playState = "idle";     // starting | playing | stalled | ended, as logged
 function playbackFields() {
   return {
     p: video.currentTime,
+    rate: video.playbackRate, // != 1 while live catch-up adjusts it
     buffer: player.getDashMetrics().getCurrentBufferLevel("video"),
     dashjs_latency: player.getCurrentLiveLatency(),
   };
@@ -43,7 +54,10 @@ async function join() {
     if (cfg.started && cfg.live_edge_s >= cfg.target_delay_s) {
       joinedStartedAt = cfg.started_at;
       playState = "starting";
-      logEvent("join", { mode: MODE, trace: $("trace").value, ua: navigator.userAgent });
+      logEvent("join", {
+        mode: MODE, trace: $("trace").value, ua: navigator.userAgent,
+        abr: ABR, catchup: CATCHUP, max_drift: isNaN(MAX_DRIFT) ? null : MAX_DRIFT,
+      });
       break;
     }
     $("status").textContent = cfg.started ? "waiting for live edge..." : "stream not started";
@@ -67,7 +81,7 @@ async function join() {
     const mbps = (r.bytesTotal * 8) / (ms * 1000);
     const rep = p.getBitrateInfoListFor("video")[r.quality];
     logEvent("chunk", {
-      chunk: Number(r.url.match(/seg_(\d+)\.m4s/)[1]),
+      chunk: Number(r.url.match(/(\d+)\.m4s$/)[1]), // seg_NNNNN.m4s or seg_<rep>_NNNNN.m4s
       bytes: r.bytesTotal,
       bitrate: rep ? rep.bitrate : null, // nominal bitrate of the representation (bps)
       t_request: serverTime(r.requestStartDate.getTime()),
