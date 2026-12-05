@@ -257,14 +257,21 @@ def create_app(
     no_cache = {"Cache-Control": "no-store"}
 
     @app.post("/start")
-    def start():
+    async def start():
         """(Re)start the simulated livestream from the first chunk. Begins a new log run."""
         start_stream()
         return stream.config()
 
     @app.get("/config")
-    def config():
-        return stream.config()
+    async def config(response: Response):
+        response.headers.update(no_cache)
+        config = stream.config()
+        clock = stream.clock()
+        if clock is None:
+            config.update(group_playback_rate=1.0, group_target_delay_s=stream.target_delay)
+        else:
+            config.update(sync.pacing_state(time.time(), clock))
+        return config
 
     @app.get("/time")
     def server_time():
@@ -370,7 +377,10 @@ def create_app(
         if clock is None:
             raise HTTPException(503, "stream not started; POST /start first")
         name = client or request.client.host
-        report = parse_report(request.headers)
+        try:
+            report = parse_report(request.headers)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         sync.on_request(name, report, arrival)
         while True:
             decision = sync.choose(name, time.time(), clock)
@@ -403,7 +413,7 @@ def create_app(
         return await send(client, data, "video/mp4", no_cache, on_release)
 
     @app.get("/clients")
-    def clients(history: bool = False):
+    async def clients(history: bool = False):
         """Per-viewer sync state: position, buffer, lag vs the group point, offset, throughput."""
         return sync.table(time.time(), stream.clock(), history)
 

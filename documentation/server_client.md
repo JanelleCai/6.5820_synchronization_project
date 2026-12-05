@@ -224,6 +224,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 | `X-Playhead` | `video.currentTime` (media s; chunks keep their own timestamps, so this is stream time) |
 | `X-Playing` | 1 = playback running (started, not paused). A stall still counts; the server caps extrapolation at the buffer end |
 | `X-Buffer` | seconds buffered ahead of the playhead |
+| `X-Playback-Rate` | current video playback rate; used to extrapolate media position and buffer exhaustion |
 | `X-Client-Ts` | when this request was sent |
 | `X-Prev-Seq`, `X-Prev-Client-Ts` | previous request and when it was sent (Resource Timing `requestStart`) |
 | `X-Prev-Server-Ts` | echo of the previous response's `X-Server-Ts` |
@@ -236,8 +237,9 @@ python server/server.py --autostart  # start the live clock on launch instead of
 **server math** (per viewer, server clock)
 - clock offset (NTP style, from the previous exchange): T1 = prev send, T2 = server arrival, T3 = server_ts, T4 = prev first byte; θ = ((T2 − T1) + (T3 − T4)) / 2, RTT = (T4 − T1) − (T3 − T2). The sample with the lowest RTT of the last 10 wins
 - download model: first-byte delay (T4 + θ − T3) + bytes / throughput, where throughput = bytes / (resp_end − resp_start). The server knows each chunk's exact size, so it predicts the download of the chunk it's about to send
-- playhead now = reported playhead + elapsed since `X-Client-Ts` (if running), capped at playhead + buffer
-- group point G(t) = (t − start) − target_delay (3 s), i.e. where everyone should be
+- playhead now = reported playhead + elapsed since `X-Client-Ts` × `X-Playback-Rate` (if running), capped at playhead + buffer
+- the shared group point is G(t) = (t − start) − D(t). D starts at the configured target delay (3 s) and grows only when a strict majority of recently reporting viewers are playing with ≤1 s buffered; then all sync clients play at 0.95×. When at least half have ≥2 s buffered, they play at 1.05× to return D toward its baseline. Recovery continues until the baseline is reached unless a low-buffer majority returns; with no recent playing reports, any extra delay is also recovered at 1.05×. Otherwise the group returns to 1×. D is capped at baseline + 5 s; reports older than 5 s do not count
+- a single low-buffer viewer cannot slow a group of two or more; fresh startup/paused reports count in the quorum but not as low-buffer viewers. A single reporting viewer may pace itself. `GET /config` exposes `group_playback_rate`, `group_target_delay_s`, and quorum counts; sync clients poll these values and apply the same playback rate
 - the viewer starts playing what we send at `t_play` = when the chunk arrives or its buffer runs out, whichever is later. Add the restart delay when playback will jump or restart after a stall
 - decision: if G(t_play) is within 0.1 s of the next contiguous chunk's start, send that chunk (no skip). Otherwise send the chunk containing G(t_play) with `play_from = G(t_play)`. Iterate twice, since download time depends on which chunk
 - a viewer that would be ahead has its request **held** until the group catches up. The hold happens before `X-Server-Ts`, so it doesn't pollute the download measurement
@@ -245,6 +247,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 
 **client**
 - `MediaSource` + one `SourceBuffer`; `init.m4s` once, then one `next-chunk` request in flight, sent when the buffer ahead is ≤ 1.5 s (`?ahead=` to change)
+- polls the shared group pace from `/config`; the stats show its current target delay and playback rate
 - a skip leaves a gap in the buffer. The client jumps to `X-Play-From` when the playhead reaches the end of what it was playing. If the chunk arrives during a stall, it jumps right away: otherwise the new data lets the decoder flush the ~3 frames Chrome holds back before a gap, which made the viewer ~0.09 s late
 - measures its restart delay after every start / jump / stall and reports it (`X-Start-Delay`); old ranges > 10 s behind are evicted
 

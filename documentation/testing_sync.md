@@ -37,10 +37,12 @@ All tests should pass. [tests/test_sync.py](../tests/test_sync.py) checks the cl
 
 The video frame numbers of A and B should match each time B starts a new chunk.
 
-Stats panel fields: **Lag vs group point** = live latency − 3 s (positive = behind). **Clock offset** = server clock − viewer clock, as the server estimates it. **Last segment** shows the chunk the server chose, where playback started inside it, and the predicted vs measured download.
+The shared pacing controller should remain at 1.00× in this two-viewer test if only B has a low buffer: a strict majority is required, so one slow viewer cannot increase the group delay. A single-viewer run can pace itself. With three viewers, at least two must be low-buffer to slow the group.
+
+Stats panel fields: **Lag vs group point** = live latency − current group target delay (positive = behind); **Group target delay** starts at 3 s and may grow by up to 5 s; **Group playback rate** is shared by all sync clients; **Low-buffer group vote** shows low-buffer playback reports / recent viewer reports. **Clock offset** = server clock − viewer clock, as the server estimates it. **Last segment** shows the chunk the server chose, where playback started inside it, and the predicted vs measured download.
 
 ## 4. Server-side numbers
-- `http://localhost:8000/clients`: one row per viewer, with position, buffer, `lag_s`, clock offset, RTT, throughput, restart delay (`start_delay_ms`) and skips.
+- `http://localhost:8000/clients`: one row per viewer, with position, buffer, `lag_s`, shared group rate and target delay, low-buffer quorum counts, clock offset, RTT, throughput, restart delay (`start_delay_ms`) and skips.
 - `http://localhost:8000/clients?history=true`: every decision. Per chunk: `chunk`, `play_from`, `skipped_s`, `lag_s`, `held_s` (how long the request was held), `predicted_download_s` vs `measured_download_s`, and `arrival_error_s`.
 
 What to check in the history:
@@ -55,7 +57,7 @@ window.starts = []; window.samples = []; let last = 0;
 setInterval(() => {
   if (!joinedStartedAt || !started || ended) return;
   const t = video.currentTime;
-  const lag = ((nowMs() + clockOffsetMs) / 1000 - Date.parse(joinedStartedAt) / 1000 - cfg.target_delay_s) - t;
+  const lag = ((nowMs() + clockOffsetMs) / 1000 - Date.parse(joinedStartedAt) / 1000 - cfg.group_target_delay_s) - t;
   if (t > last + 0.0005) { if (t - last > 0.2) starts.push([+t.toFixed(2), +lag.toFixed(3)]); samples.push(lag); }
   last = t;
 }, 20);

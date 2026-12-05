@@ -8,11 +8,12 @@ previous download (see `parse_report`). From these the server estimates, per vie
 * the download model: one-way delay to first byte + bytes / throughput;
 * the viewer's playhead *now*, extrapolated from its report.
 
-The group point everyone should be at is `G(t) = live_edge(t) - target_delay`. The server sends
+The group point everyone should be at is `G(t) = live_edge(t) - target_delay(t)`. The server sends
 the chunk containing `G(t_play)`, where `t_play` is when the viewer will start playing what we
 send: once it arrives, or once the viewer's current buffer runs out, whichever is later. A viewer
 that is behind skips ahead (to an exact `play_from` time, possibly inside the chunk); a viewer
-that is ahead has its request held until the group catches up.
+that is ahead has its request held until the group catches up. The shared target delay changes
+only when a strict majority of active viewers have low buffers.
 
 All times here are server wall-clock seconds (`time.time()`) unless named `*_ms`.
 """
@@ -36,6 +37,12 @@ DEFAULT_TPUT_BPS = 0.5e6
 EWMA_ALPHA = 0.3
 OFFSET_WINDOW = 10   # clock-offset samples kept; the one with the lowest RTT wins
 HISTORY_LEN = 300
+GROUP_LOW_BUFFER_S = 1.0
+GROUP_RECOVER_BUFFER_S = 2.0
+GROUP_REPORT_TIMEOUT_S = 5.0
+GROUP_SLOW_RATE = 0.95
+GROUP_RECOVERY_RATE = 1.05
+GROUP_MAX_EXTRA_DELAY_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -85,6 +92,55 @@ class StreamClock:
 
 
 @dataclass
+class GroupPacer:
+    """A shared, bounded playback timeline represented by its delay behind the live edge."""
+
+    delay: float | None = None
+    rate: float = 1.0
+    updated_at: float | None = None
+
+    def reset(self) -> None:
+        self.delay = None
+        self.rate = 1.0
+        self.updated_at = None
+
+    def _base_delay(self, clock: StreamClock) -> float:
+        return clock.target_delay
+
+    def _delay_at(self, t: float, clock: StreamClock) -> float:
+        base = self._base_delay(clock)
+        if self.delay is None or self.updated_at is None:
+            return base
+        elapsed = max(t - self.updated_at, 0.0)
+        return min(
+            max(self.delay + (1.0 - self.rate) * elapsed, base),
+            base + GROUP_MAX_EXTRA_DELAY_S,
+        )
+
+    def advance(self, now: float, clock: StreamClock) -> None:
+        self.delay = self._delay_at(now, clock)
+        self.updated_at = now
+        base = self._base_delay(clock)
+        if self.rate < 1.0 and self.delay >= base + GROUP_MAX_EXTRA_DELAY_S:
+            self.rate = 1.0
+        elif self.rate > 1.0 and self.delay <= base:
+            self.rate = 1.0
+
+    def set_rate(self, rate: float, now: float, clock: StreamClock) -> None:
+        self.advance(now, clock)
+        self.rate = rate
+
+    def group_point(self, t: float, clock: StreamClock) -> float:
+        return min(max(t - clock.start_ts, 0.0) - self._delay_at(t, clock), clock.total_duration)
+
+    def time_of_group_point(self, media_t: float, now: float, clock: StreamClock) -> float:
+        current = self.group_point(now, clock)
+        if media_t <= current:
+            return now
+        return now + (media_t - current) / self.rate
+
+
+@dataclass
 class Report:
     """One request's headers, converted to seconds (client clock unless noted)."""
 
@@ -93,6 +149,7 @@ class Report:
     playing: bool                         # playback running (started, not paused)
     buffer: float
     client_ts: float
+    playback_rate: float = 1.0
     prev_seq: int | None = None
     prev_client_ts: float | None = None
     prev_server_ts: float | None = None   # server clock (echo)
@@ -114,12 +171,17 @@ def parse_report(headers: Mapping[str, str]) -> Report:
     ms = 1 / 1000
     prev_seq = num("x-prev-seq")
     prev_bytes = num("x-prev-bytes")
+    playback_rate_value = num("x-playback-rate")
+    playback_rate = 1.0 if playback_rate_value is None else playback_rate_value
+    if not math.isfinite(playback_rate) or not 0.1 <= playback_rate <= 2.0:
+        raise ValueError("x-playback-rate must be between 0.1 and 2.0")
     return Report(
         seq=int(num("x-seq") or 0),
         playhead=num("x-playhead") or 0.0,
         playing=headers.get("x-playing") == "1",
         buffer=num("x-buffer") or 0.0,
         client_ts=num("x-client-ts", ms) or 0.0,
+        playback_rate=playback_rate,
         prev_seq=int(prev_seq) if prev_seq is not None else None,
         prev_client_ts=num("x-prev-client-ts", ms),
         prev_server_ts=num("x-prev-server-ts", ms),
@@ -192,7 +254,10 @@ class ClientState:
         if not r.playing:
             return r.playhead
         # Playback can't run past what the viewer has buffered.
-        return min(r.playhead + max(now - self.report_server_ts, 0.0), self.buffered_end())
+        return min(
+            r.playhead + max(now - self.report_server_ts, 0.0) * r.playback_rate,
+            self.buffered_end(),
+        )
 
     def buffered_end(self) -> float:
         r = self.report
@@ -206,9 +271,78 @@ class ClientState:
 class SyncController:
     def __init__(self) -> None:
         self.clients: dict[str, ClientState] = {}
+        self.pacer = GroupPacer()
 
     def reset(self) -> None:
         self.clients.clear()
+        self.pacer.reset()
+
+    def _active_buffers(self, now: float) -> tuple[list[float], int]:
+        buffers = []
+        reporting = 0
+        for st in self.clients.values():
+            r = st.report
+            if (
+                r is None
+                or now - st.report_server_ts > GROUP_REPORT_TIMEOUT_S
+            ):
+                continue
+            reporting += 1
+            if not r.playing:
+                continue
+            p_now = st.playhead_at(now)
+            buffers.append(max(st.buffered_end() - p_now, 0.0))
+        return buffers, reporting
+
+    def _update_pacing(self, now: float, clock: StreamClock) -> tuple[list[float], int]:
+        self.pacer.advance(now, clock)
+        buffers, reporting = self._active_buffers(now)
+        if not buffers:
+            rate = (
+                GROUP_RECOVERY_RATE
+                if self.pacer.delay is not None and self.pacer.delay > clock.target_delay
+                else 1.0
+            )
+            self.pacer.set_rate(rate, now, clock)
+            return buffers, reporting
+
+        # A lone viewer can be paced for its own benefit. Count fresh non-playing clients
+        # in the quorum too, so one viewer cannot slow the group while others are joining.
+        required = 1 if reporting == 1 else reporting // 2 + 1
+        recovery_required = max(1, (reporting + 1) // 2)
+        low = sum(buffer <= GROUP_LOW_BUFFER_S for buffer in buffers)
+        recovered = sum(buffer >= GROUP_RECOVER_BUFFER_S for buffer in buffers)
+        delay = self.pacer.delay if self.pacer.delay is not None else clock.target_delay
+        max_delay = clock.target_delay + GROUP_MAX_EXTRA_DELAY_S
+
+        if low >= required and delay < max_delay:
+            self.pacer.set_rate(GROUP_SLOW_RATE, now, clock)
+        elif delay > clock.target_delay and (
+            recovered >= recovery_required or self.pacer.rate > 1.0
+        ):
+            self.pacer.set_rate(GROUP_RECOVERY_RATE, now, clock)
+        else:
+            self.pacer.set_rate(1.0, now, clock)
+        return buffers, reporting
+
+    def group_point(self, t: float, clock: StreamClock) -> float:
+        return self.pacer.group_point(t, clock)
+
+    def time_of_group_point(self, media_t: float, now: float, clock: StreamClock) -> float:
+        return self.pacer.time_of_group_point(media_t, now, clock)
+
+    def pacing_state(self, now: float, clock: StreamClock | None) -> dict:
+        if clock is None:
+            return {"group_playback_rate": 1.0, "group_target_delay_s": None}
+        buffers, reporting = self._update_pacing(now, clock)
+        delay = self.pacer.delay if self.pacer.delay is not None else clock.target_delay
+        return {
+            "group_playback_rate": round(self.pacer.rate, 3),
+            "group_target_delay_s": round(delay, 3),
+            "group_reporting_viewers": reporting,
+            "group_playing_viewers": len(buffers),
+            "group_low_buffer_viewers": sum(buffer <= GROUP_LOW_BUFFER_S for buffer in buffers),
+        }
 
     # --- measurements --------------------------------------------------------
 
@@ -247,11 +381,12 @@ class SyncController:
     # --- decision ------------------------------------------------------------
 
     def choose(self, client: str, now: float, clock: StreamClock) -> Decision:
-        """Which chunk to send, from where to play it, and how long to hold it. Pure."""
+        """Which chunk to send, from where to play it, and how long to hold it."""
+        self._update_pacing(now, clock)
         st = self.clients[client]
         r = st.report
         p_now = st.playhead_at(now)
-        lag = clock.group_point(now) - p_now
+        lag = self.group_point(now, clock) - p_now
         nxt = None if st.last_chunk is None else st.last_chunk + 1
         if nxt is not None and nxt > clock.last_number:
             return Decision(chunk=None, lag=lag)
@@ -259,7 +394,12 @@ class SyncController:
         queue = st.queue_delay or 0.0
         playing = bool(r and r.playing)
         # Server time at which the viewer runs out of what it already has.
-        buffer_ends = now + max(st.buffered_end() - p_now, 0.0) if playing else None
+        playback_rate = r.playback_rate if r else 1.0
+        buffer_ends = (
+            now + max(st.buffered_end() - p_now, 0.0) / playback_rate
+            if playing
+            else None
+        )
 
         sd = st.start_delay
 
@@ -277,14 +417,14 @@ class SyncController:
         skip = True
         if nxt is not None:
             t_play, _, _ = play_start(nxt, restart=False)
-            if clock.group_point(t_play) < clock.chunk_start(nxt) + MIN_SKIP_S:
+            if self.group_point(t_play, clock) < clock.chunk_start(nxt) + MIN_SKIP_S:
                 chunk, play_from, skip = nxt, clock.chunk_start(nxt), False  # on time or ahead
         if skip:
             # The chunk depends on the download time and the download time on its size: iterate.
-            chunk = nxt if nxt is not None else clock.chunk_at(clock.group_point(now))
+            chunk = nxt if nxt is not None else clock.chunk_at(self.group_point(now, clock))
             for _ in range(3):
                 t_play, _, _ = play_start(chunk, restart=True)
-                target = min(clock.group_point(t_play), clock.total_duration - 0.05)
+                target = min(self.group_point(t_play, clock), clock.total_duration - 0.05)
                 new_chunk = max(clock.chunk_at(target), nxt or clock.start_number)
                 play_from = max(target, clock.chunk_start(new_chunk))
                 if new_chunk == chunk:
@@ -296,8 +436,11 @@ class SyncController:
         # viewer ahead of the group (it would start playing play_from before the group gets there).
         # A held chunk arrives after the buffer has run out, so the viewer restarts: add sd.
         wait_until = clock.available_at(chunk)
-        if clock.group_point(t_play) < play_from - AHEAD_EPS_S:
-            wait_until = max(wait_until, clock.time_of_group_point(play_from) - queue - dl - sd)
+        if self.group_point(t_play, clock) < play_from - AHEAD_EPS_S:
+            wait_until = max(
+                wait_until,
+                self.time_of_group_point(play_from, now, clock) - queue - dl - sd,
+            )
 
         skipped = play_from - clock.chunk_start(nxt) if nxt is not None else 0.0
         return Decision(
@@ -313,6 +456,7 @@ class SyncController:
         if d.skipped > 0:
             st.skips += 1
             st.skipped_total += d.skipped
+        state = self.pacing_state(server_ts, clock)
         record = {
             "seq": seq,
             "t": round(server_ts - clock.start_ts, 3),
@@ -322,6 +466,8 @@ class SyncController:
             "lag_s": round(d.lag, 3),
             "held_s": round(released - arrival, 3),
             "predicted_download_s": round(d.predicted_download, 4),
+            "group_playback_rate": state["group_playback_rate"],
+            "group_target_delay_s": state["group_target_delay_s"],
         }
         st.history.append(record)
         st.sent[seq] = Sent(d.chunk, arrival, released, server_ts, n_bytes, d.predicted_download, record)
@@ -329,6 +475,7 @@ class SyncController:
     # --- reporting -----------------------------------------------------------
 
     def table(self, now: float, clock: StreamClock | None, history: bool = False) -> dict:
+        pacing = self.pacing_state(now, clock)
         out = {}
         for name, st in self.clients.items():
             p_now = st.playhead_at(now)
@@ -336,8 +483,12 @@ class SyncController:
                 "position_s": round(p_now, 3),
                 "buffer_s": round(st.report.buffer, 3) if st.report else None,
                 "playing": st.report.playing if st.report else None,
-                "lag_s": round(clock.group_point(now) - p_now, 3) if clock else None,
+                "lag_s": round(self.group_point(now, clock) - p_now, 3) if clock else None,
                 "live_delay_s": round(clock.live_edge(now) - p_now, 3) if clock else None,
+                "group_playback_rate": pacing["group_playback_rate"],
+                "group_target_delay_s": pacing["group_target_delay_s"],
+                "group_low_buffer_viewers": pacing["group_low_buffer_viewers"],
+                "group_reporting_viewers": pacing["group_reporting_viewers"],
                 "clock_offset_ms": round((st.theta or 0) * 1000, 2),
                 "rtt_ms": round(st.rtt * 1000, 2) if st.rtt is not None else None,
                 "throughput_mbps": round(st.throughput * 8 / 1e6, 3) if st.throughput else None,

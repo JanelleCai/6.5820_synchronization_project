@@ -7,7 +7,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "server"))
 
-from sync import DEFAULT_START_DELAY_S as SD, Report, StreamClock, SyncController, clock_sample, parse_report  # noqa: E402
+from sync import (
+    DEFAULT_START_DELAY_S as SD,
+    GROUP_MAX_EXTRA_DELAY_S,
+    GROUP_RECOVERY_RATE,
+    GROUP_SLOW_RATE,
+    Report,
+    StreamClock,
+    SyncController,
+    clock_sample,
+    parse_report,
+)  # noqa: E402
 
 START = 1000.0       # server time of POST /start
 SKEW = 5.0           # client clock = server clock - SKEW  (theta = +5 s)
@@ -36,11 +46,17 @@ class ClockTest(unittest.TestCase):
 
     def test_parse_report_ms_to_s(self):
         r = parse_report({"x-seq": "3", "x-playhead": "12.5", "x-playing": "1", "x-buffer": "1.25",
-                          "x-client-ts": "2000", "x-prev-seq": "2", "x-prev-resp-end": "1500"})
+                          "x-client-ts": "2000", "x-prev-seq": "2", "x-prev-resp-end": "1500",
+                          "x-playback-rate": "0.95"})
         self.assertEqual((r.seq, r.playing, r.prev_seq), (3, True, 2))
         self.assertAlmostEqual(r.client_ts, 2.0)
         self.assertAlmostEqual(r.prev_resp_end, 1.5)
+        self.assertAlmostEqual(r.playback_rate, 0.95)
         self.assertIsNone(r.prev_resp_start)
+
+    def test_parse_report_rejects_invalid_playback_rate(self):
+        with self.assertRaises(ValueError):
+            parse_report({"x-playback-rate": "0"})
 
 
 class ControllerTest(unittest.TestCase):
@@ -81,6 +97,13 @@ class ControllerTest(unittest.TestCase):
         self.sync.on_request("A", report(2, 10.0, 1.0, START + 20, playing=False), START + 20)
         self.assertAlmostEqual(st.playhead_at(START + 20.5), 10.0)
 
+    def test_playhead_extrapolation_uses_reported_playback_rate(self):
+        r = report(1, 10.0, 1.0, START + 20)
+        r.playback_rate = 0.95
+        self.sync.on_request("A", r, START + 20)
+
+        self.assertAlmostEqual(self.sync.clients["A"].playhead_at(START + 20.5), 10.475)
+
     def test_startup_targets_group_point_at_arrival(self):
         now = START + 10.0  # group point = 7.0
         d = self.exchange(1, now, 0.0, 0.0, 0.2, playing=False)
@@ -98,7 +121,10 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(d.chunk, 9)
         self.assertAlmostEqual(d.play_from, 8.0)
         self.assertEqual(d.skipped, 0.0)
-        self.assertLessEqual(d.wait_until, now + 0.5)
+        self.assertGreaterEqual(
+            self.sync.group_point(d.wait_until + d.predicted_download + SD, self.c) + 1e-9,
+            8.0,
+        )
 
     def test_behind_viewer_skips_to_group_point_at_play_time(self):
         now = START + 15.0                      # group point 12
@@ -108,7 +134,7 @@ class ControllerTest(unittest.TestCase):
         d = self.exchange(2, now, 5.5, 0.5, 0.1)
         buffer_left = 6.0 - st.playhead_at(now)  # report is 10 ms old
         t_play = now + max(d.predicted_download, buffer_left) + SD  # jump at end of buffer
-        target = self.c.group_point(t_play)
+        target = self.sync.group_point(t_play, self.c)
         self.assertEqual(d.chunk, self.c.chunk_at(target))
         self.assertAlmostEqual(d.play_from, target, places=6)
         self.assertAlmostEqual(d.skipped, target - 6.0, places=6)
@@ -123,7 +149,9 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(d.chunk, 11)
         # Released so it arrives no earlier than when the group reaches 10.0 (and it's live).
         plays_at = d.wait_until + d.predicted_download + SD  # buffer ran out: restart after arrival
-        self.assertAlmostEqual(plays_at, self.c.time_of_group_point(10.0), places=6)
+        self.assertAlmostEqual(
+            plays_at, self.sync.time_of_group_point(10.0, now + 0.01, self.c), places=6
+        )
         self.assertGreaterEqual(d.wait_until, self.c.available_at(11))
 
     def test_start_delay_measured(self):
@@ -144,6 +172,77 @@ class ControllerTest(unittest.TestCase):
         # Live edge stops at 30 s at START+30, but the group is still playing 27..30 after that.
         self.assertAlmostEqual(self.c.group_point(START + 31.5), 28.5)
         self.assertAlmostEqual(self.c.group_point(START + 40), 30.0)
+
+    def test_one_low_buffer_viewer_does_not_slow_a_group(self):
+        now = START + 10
+        self.sync.on_request("A", report(1, 7.0, 0.2, now), now)
+        self.sync.on_request("B", report(1, 7.0, 3.0, now), now)
+
+        state = self.sync.pacing_state(now, self.c)
+
+        self.assertEqual(state["group_playback_rate"], 1.0)
+        self.assertEqual(state["group_target_delay_s"], self.c.target_delay)
+
+    def test_starting_viewer_counts_toward_pacing_quorum(self):
+        now = START + 10
+        self.sync.on_request("A", report(1, 7.0, 0.2, now), now)
+        self.sync.on_request("B", report(1, 7.0, 0.0, now, playing=False), now)
+
+        state = self.sync.pacing_state(now, self.c)
+
+        self.assertEqual(state["group_playback_rate"], 1.0)
+        self.assertEqual(state["group_reporting_viewers"], 2)
+
+    def test_majority_low_buffers_slow_shared_timeline(self):
+        now = START + 10
+        for client, buffer in (("A", 0.2), ("B", 0.4), ("C", 3.0)):
+            self.sync.on_request(client, report(1, 7.0, buffer, now), now)
+
+        group_point = self.sync.group_point(now, self.c)
+        state = self.sync.pacing_state(now, self.c)
+        later = self.sync.pacing_state(now + 4, self.c)
+
+        self.assertEqual(state["group_playback_rate"], GROUP_SLOW_RATE)
+        self.assertAlmostEqual(later["group_target_delay_s"], self.c.target_delay + 0.2)
+        self.assertAlmostEqual(
+            self.sync.group_point(now + 4, self.c) - group_point, 3.8
+        )
+
+    def test_one_recovered_viewer_can_restore_delay_after_slow_quorum_ends(self):
+        now = START + 10
+        self.sync.on_request("A", report(1, 7.0, 0.2, now), now)
+        self.sync.on_request("B", report(1, 7.0, 0.2, now), now)
+        self.sync.pacing_state(now, self.c)
+
+        recovered_at = now + 4
+        self.sync.on_request("A", report(2, 7.0, 0.2, recovered_at), recovered_at)
+        self.sync.on_request("B", report(2, 7.0, 3.0, recovered_at), recovered_at)
+        state = self.sync.pacing_state(recovered_at, self.c)
+
+        self.assertEqual(state["group_playback_rate"], GROUP_RECOVERY_RATE)
+        self.assertGreater(state["group_target_delay_s"], self.c.target_delay)
+
+    def test_group_delay_is_bounded_and_recovers_only_with_majority_buffer(self):
+        now = START + 10
+        for client in ("A", "B"):
+            self.sync.on_request(client, report(1, 7.0, 0.2, now), now)
+        self.sync.pacing_state(now, self.c)
+        state = self.sync.pacing_state(now + 120, self.c)
+        self.assertAlmostEqual(
+            state["group_target_delay_s"], self.c.target_delay + GROUP_MAX_EXTRA_DELAY_S
+        )
+        self.assertEqual(state["group_playback_rate"], GROUP_RECOVERY_RATE)
+
+        recovered_at = now + 121
+        for client in ("A", "B"):
+            self.sync.on_request(
+                client, report(2, 8.0, 4.0, recovered_at), recovered_at
+            )
+        state = self.sync.pacing_state(recovered_at, self.c)
+        self.assertEqual(state["group_playback_rate"], GROUP_RECOVERY_RATE)
+        later = self.sync.pacing_state(recovered_at + 1, self.c)
+        self.assertEqual(later["group_playback_rate"], GROUP_RECOVERY_RATE)
+        self.assertLess(later["group_target_delay_s"], state["group_target_delay_s"])
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ const $ = (id) => document.getElementById(id);
 let joinedStartedAt = null; // server start time of the stream we're playing
 let joinId = 0;             // bumps on each join, so an older pending join gives up
 
-const getConfig = async () => (await fetch("/config")).json();
+const getConfig = async () => (await fetch("/config", { cache: "no-store" })).json();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- experiment event log -----------------------------------------------------
@@ -129,7 +129,9 @@ $("restart").onclick = async () => {
 $("join").onclick = () => join();
 
 function resetStats() {
-  for (const stat of ["position", "latency", "lag", "buffer", "skipped", "offset", "segment"]) $(stat).textContent = "-";
+  for (const stat of ["position", "latency", "lag", "group-delay", "group-rate", "group-vote", "buffer", "skipped", "offset", "segment"]) {
+    $(stat).textContent = "-";
+  }
   $("stalls").textContent = "0";
 }
 

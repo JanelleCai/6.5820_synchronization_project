@@ -42,7 +42,30 @@ const bufferAhead = () => Math.max((rangeEndAt(video.currentTime) ?? video.curre
 const isPlaying = () => started && !ended && !video.paused && !video.seeking && video.readyState >= 3;
 
 // Position / buffer for the event log (p in the metrics: media seconds since stream start).
-const playbackFields = () => ({ p: video.currentTime, buffer: bufferAhead() });
+const playbackFields = () => ({
+  p: video.currentTime,
+  rate: video.playbackRate,
+  group_delay: cfg?.group_target_delay_s,
+  buffer: bufferAhead(),
+});
+
+async function followGroupPacing(id) {
+  while (id === joinId && !ended) {
+    const res = await fetch("/config", { cache: "no-store" });
+    if (!res.ok) throw new Error(`sync pacing: ${res.status}`);
+    const latest = await res.json();
+    if (id !== joinId) return;
+    if (latest.started_at === joinedStartedAt) {
+      const rate = Number(latest.group_playback_rate);
+      if (!Number.isFinite(rate) || rate < 0.1 || rate > 2.0) {
+        throw new Error(`invalid group playback rate: ${latest.group_playback_rate}`);
+      }
+      cfg = latest;
+      video.playbackRate = rate;
+    }
+    await sleep(250);
+  }
+}
 
 function appendChunk(data) {
   return new Promise((resolve, reject) => {
@@ -78,6 +101,7 @@ async function join() {
     if (id !== joinId) return;
     if (cfg.started) {
       joinedStartedAt = cfg.started_at;
+      video.playbackRate = Number(cfg.group_playback_rate) || 1;
       playState = "starting";
       logEvent("join", { mode: MODE, trace: $("trace").value, ua: navigator.userAgent });
       break;
@@ -85,6 +109,9 @@ async function join() {
     $("status").textContent = "stream not started";
     await sleep(250);
   }
+  followGroupPacing(id).catch((e) => {
+    if (id === joinId && e.name !== "AbortError") $("status").textContent = `sync pacing error: ${e}`;
+  });
   await applyTrace(); // start the trace together with playback
   if (id !== joinId) return;
 
@@ -120,6 +147,7 @@ async function fetchLoop(id, signal) {
       // caps its extrapolation at the end of our buffer, and we resume as soon as data is in.
       "X-Playing": started && !ended && !video.paused ? "1" : "0",
       "X-Buffer": bufferAhead().toFixed(4),
+      "X-Playback-Rate": video.playbackRate.toFixed(3),
       "X-Client-Ts": sentAt.toFixed(3),
     };
     if (prev) {
@@ -169,7 +197,9 @@ async function fetchLoop(id, signal) {
     const jumpsBefore = jumps.length;
     place(chunkStart, playFrom, prev.respEnd, wasStalled);
     // Contiguous chunk arriving during a stall: playback restarts from its arrival.
-    if (wasStalled && jumps.length === jumpsBefore && !restart) restart = { ref: prev.respEnd, pos: video.currentTime, kind: "stall" };
+    if (wasStalled && jumps.length === jumpsBefore && !restart) {
+      restart = { ref: prev.respEnd, pos: video.currentTime, rate: video.playbackRate, kind: "stall" };
+    }
     skippedTotal += skipped;
     logEvent("chunk", {
       chunk,
@@ -204,7 +234,7 @@ function place(chunkStart, playFrom, readyAt, wasStalled) {
   if (!started) {
     started = true;
     video.currentTime = playFrom;
-    restart = { ref: nowMs(), pos: playFrom, kind: "startup" };
+    restart = { ref: nowMs(), pos: playFrom, rate: video.playbackRate, kind: "startup" };
     video.play().catch(() => {});
     return;
   }
@@ -232,6 +262,7 @@ setInterval(() => {
     // The jump could have happened once the chunk was in and the playhead was at the jump point.
     restart = {
       ref: j.now ? j.readyAt : stuck && stalledSince ? Math.max(j.readyAt, stalledSince) : nowMs(), pos: j.to,
+      rate: video.playbackRate,
       kind: j.now ? "jump, chunk arrived in stall" : stuck ? "jump, stuck at end" : "jump",
     };
   }
@@ -247,7 +278,7 @@ setInterval(() => {
   if (!restart || video.seeking) return;
   const played = video.currentTime - restart.pos;
   if (played > 0.001 && played < 1) {
-    startDelayMs = Math.max(nowMs() - restart.ref - played * 1000, 0);
+    startDelayMs = Math.max(nowMs() - restart.ref - (played / restart.rate) * 1000, 0);
     console.debug(`restart delay ${startDelayMs.toFixed(1)} ms (${restart.kind})`);
   }
   if (played > 0.001) restart = null;
@@ -285,7 +316,11 @@ setInterval(() => {
   const latency = liveEdge - video.currentTime;
   $("position").textContent = `${video.currentTime.toFixed(2)} s`;
   $("latency").textContent = `${latency.toFixed(2)} s`;
-  $("lag").textContent = `${(latency - cfg.target_delay_s).toFixed(2)} s`;
+  $("lag").textContent = `${(latency - cfg.group_target_delay_s).toFixed(2)} s`;
+  $("group-delay").textContent = `${cfg.group_target_delay_s.toFixed(2)} s`;
+  $("group-rate").textContent = `${cfg.group_playback_rate.toFixed(2)}x`;
+  $("group-vote").textContent =
+    `${cfg.group_low_buffer_viewers}/${cfg.group_reporting_viewers} low-buffer votes`;
   $("buffer").textContent = `${bufferAhead().toFixed(2)} s`;
   $("stalls").textContent = stalls;
   $("skipped").textContent = `${skippedTotal.toFixed(2)} s`;
