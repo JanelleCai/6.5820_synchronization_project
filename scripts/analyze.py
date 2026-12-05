@@ -122,17 +122,23 @@ def analyze(run_dir: Path, epsilon: float, dt: float, t_from: float | None, t_to
     playback = defaultdict(list)  # periodic `playback` samples: (t, p, state)
     stalls = defaultdict(list)
     planned_skip = defaultdict(float)  # what the server told the sync client to skip (X-Skipped)
+    at_end = set()  # clients that reached the last frame: later samples don't count
     for e in events:
         c = e.get("client")
-        if c is None:
+        if c is None or c in at_end:
             continue
+        if "p" in e and e["p"] >= total - END_MARGIN_S:
+            at_end.add(c)  # this sample still counts (playback reached the end here)
         if "p" in e:
             samples[c].append((e["t"] - t0, e["p"]))
         if e["type"] == "chunk" and e.get("skipped"):
             planned_skip[c] += e["skipped"]
         if e["type"] == "playback":
             playback[c].append((e["t"] - t0, e["p"], e["state"]))
-        if e["type"] == "stall_start":
+        if e["type"] == "stall_start" and e["p"] < total - END_MARGIN_S:
+            # At the end of the video there is nothing left to wait for. (dash.js sometimes
+            # misses the end of a live stream and sits "stalled" there, requesting a segment
+            # past the last one.)
             stalls[c].append([e["t"] - t0, None])
         elif e["type"] == "stall_end" and stalls[c] and stalls[c][-1][1] is None:
             stalls[c][-1][1] = e["t"] - t0
