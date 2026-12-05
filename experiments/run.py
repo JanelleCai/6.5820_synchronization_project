@@ -65,7 +65,8 @@ CHROME_ARGS = [
 MAX_TIMER_LATE_P99_MS = 30
 
 CLIENT_KEYS = {"group", "count", "trace", "mode", "join_at_s", "params"}
-MODES = ("sync", "dash", "dash-abr", "dash-catchup", "dash-abr-catchup")  # client/common.js
+MODES = ("sync", "dash", "dash-abr", "dash-catchup", "dash-abr-catchup",  # client/common.js
+         "dash-abr-adaptive", "dash-abr-group")
 
 
 # --- config -------------------------------------------------------------------

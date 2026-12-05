@@ -39,6 +39,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from eventlog import EventLog
+from groupsync import GroupDelay
 from netsim import NetworkEmulator, paced
 from sync import StreamClock, SyncController, parse_report
 
@@ -238,6 +239,7 @@ def create_app(
     stream = LiveStream(media_dir, fixed_rep)
     network = NetworkEmulator(traces_dir, rtt_ms)
     sync = SyncController()
+    group = GroupDelay(base_delay_s=stream.target_delay, lowest_kbps=stream.rep_info[0]["bandwidth"] / 1000)
 
     def analyze_run(run_dir: Path) -> None:
         # Separate process: keeps matplotlib out of the server and doesn't block it.
@@ -248,6 +250,7 @@ def create_app(
     def start_stream() -> None:
         stream.start()
         sync.reset()
+        group.reset()
         log.new_run(stream.started_at, {**stream.config(), "rtt_ms": rtt_ms})
 
     if autostart:
@@ -401,6 +404,20 @@ def create_app(
             }
 
         return await send(client, data, "video/mp4", no_cache, on_release)
+
+    @app.get("/c/{client}/group")
+    async def group_target(client: str, need: float, tput_kbps: float | None = None):
+        """dash-abr-group: report the live delay this viewer needs, get the group's target delay.
+
+        Paced like content (a viewer whose link is down can't report either). See groupsync.py.
+        """
+        now = time.time()
+        before = group.target(now)
+        target = group.report(client, need, now, tput_kbps)
+        if abs(target - before) > 0.05:
+            log.write([{"type": "group_target", "target_delay_s": target, "excluded": group.excluded(now)}])
+        body = json.dumps({"target_delay_s": target}).encode()
+        return await send(client, body, "application/json", no_cache)
 
     @app.get("/clients")
     def clients(history: bool = False):

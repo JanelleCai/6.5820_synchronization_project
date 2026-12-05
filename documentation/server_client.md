@@ -162,7 +162,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 
 **client**
 - dash.js settings: `streaming.abr.autoSwitchBitrate.video = false` (no ABR), `streaming.liveCatchup.enabled = false` (no playback-rate catch-up)
-	- modes turn them on: `?mode=dash-abr`, `dash-catchup`, `dash-abr-catchup` (`dash` = both off)
+	- modes turn them on: `?mode=dash-abr`, `dash-catchup`, `dash-abr-catchup` (`dash` = both off); `dash-abr-adaptive` / `dash-abr-group` replace dash.js catch-up with our own controller (see [Group Delay](#group-delay-server-coordinated-dashjs-dash-abr-group))
 	- ABR picks among the MPD's representations, so it needs a multi-bitrate video (`media/circles_30s_ladder`, see [create_new_video.md](create_new_video.md)). Modes without ABR request `manifest.mpd?fixed=1`, which lists only the server's fixed representation
 	- catch-up (dash.js 4.7.4 default mode) plays at 0.5x–1.5x, a sigmoid of latency − target, and holds 1x while stalled with a low buffer. `?max_drift=<s>` also lets it seek to the live point when the latency is more than that above the target (off by default)
 	- `?live_delay=<s>` overrides the target live delay (default: the MPD's 3 s). dash.js also caps its buffer at this delay (`MediaPlayerModel.getStableBufferTime` = min(stable buffer time, live delay)), so below the top rung a viewer never buffers more than about the live delay
@@ -262,6 +262,25 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - B can't sustain the bitrate (0.6 vs ~0.85 Mbps), so it gets ~20 skips (~19.6 s of the video skipped) and stalls between chunks. But each chunk starts within ±0.02 s of the group point once the restart delay has been learned (~20 ms). Baseline dash.js on the same link drifted 5 s → 14 s behind
 - with 1 s chunks B plays only the tail of each chunk it downloads. Smaller chunks (the proposal's next experiment) should cut how much it skips
 - the last chunk start of B once came in 0.36 s late; B was a background tab (timer throttling), so use separate windows for experiments
+
+## Group Delay (server-coordinated dash.js, `dash-abr-group`)
+A second server-based approach, built on stock dash.js ABR: instead of picking chunks, the server picks **one target live delay for the whole group**. Results and motivation: [final_results/peruser_vs_group.md](../final_results/peruser_vs_group.md).
+- code: [client/player.js](../client/player.js) ("latency controller"), [server/groupsync.py](../server/groupsync.py) (`GroupDelay`), the `/c/{id}/group` route in [server/server.py](../server/server.py); tests in [tests/test_groupsync.py](../tests/test_groupsync.py)
+- modes: `dash-abr-adaptive` (per viewer) and `dash-abr-group` (coordinated) run the **same** controller with dash.js ABR on and dash.js catch-up off; only the target differs, so comparing them isolates what coordination adds
+
+**the controller** (every 250 ms, in each viewer)
+- `need`: the live delay this viewer needs to play without stalling. Starts at the stream's target (3 s). While stalled, rises to (current delay + 0.5 s), capped at 8 s; after 30 s without a stall, decays by 0.05 s/s back to 3 s
+- target: `dash-abr-adaptive` uses its own `need`; `dash-abr-group` reports `need` (and dash.js's average throughput) to the server every second and uses the group target it gets back
+- playback rate: dash.js 4.7.4's catch-up curve toward the target (0.5x–1.5x, sigmoid of delay − target), but 1x while stalled or when behind with < 0.5 s buffered (speeding up on an empty buffer only causes the next stall)
+- more than 1.5 s behind the target: seek to the target position (at most every 3 s); logged as a `seek` event
+- dash.js caps its buffer at the live delay it computed at start (`MediaPlayerModel.getStableBufferTime`), so these modes start dash.js with `liveDelay` = `stableBufferTime` = 8 s: otherwise a larger target delay wouldn't give a viewer below the top rung any more buffer
+- samples log `need` and `target`
+
+**the server** (`GroupDelay`): group target = the largest `need` among viewers that reported in the last 5 s, except viewers no delay can help: throughput below the lowest bitrate for 5 s, or `need` at the 8 s cap. Those are left out (so they don't drag everyone back) and their own controller skips them forward to the group position. Changes are logged as `group_target` events (with the excluded viewers)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /c/{id}/group?need=<s>&tput_kbps=<kbps>` | Report this viewer's need; returns `{"target_delay_s": ...}`. Paced by the viewer's trace like content (a viewer whose link is down can't report either). |
 
 ## Experiment Logging and Analysis
 - raw events are logged during runs; metrics ([metrics.md](metrics.md)) are computed offline, so $\epsilon$, weights, etc. can change without rerunning

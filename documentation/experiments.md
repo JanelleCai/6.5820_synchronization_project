@@ -32,7 +32,7 @@ Client group:
 | `group` | name; clients are `<group>-1`, `<group>-2`, ... (unique) |
 | `count` | number of clients |
 | `trace` | **one** trace for the whole group (`traces/<name>.mahi`, or `none`). A list is rejected: use one group per trace |
-| `mode` | `sync`, `dash`, `dash-abr`, `dash-catchup` or `dash-abr-catchup` (usually `${mode}` from `defaults`) |
+| `mode` | `sync`, `dash`, `dash-abr`, `dash-catchup`, `dash-abr-catchup`, `dash-abr-adaptive` or `dash-abr-group` (usually `${mode}` from `defaults`) |
 | `join_at_s` | seconds after `POST /start` that Join is clicked (default 0: everyone joins at the start) |
 | `params` | extra URL query parameters: sync client `ahead` (request threshold, s); dash-catchup modes `max_drift` (s); see [server_client.md](server_client.md) |
 

@@ -3,7 +3,9 @@
 // defines `join()`, which the buttons and the restart watcher below call.
 //
 // Modes (?mode=): sync (default); dash (baseline: no ABR, no live catch-up); dash-abr,
-// dash-catchup, dash-abr-catchup (dash.js with those features on, see player.js).
+// dash-catchup, dash-abr-catchup (dash.js with those features on, see player.js);
+// dash-abr-adaptive, dash-abr-group (dash.js ABR + our latency controller, per viewer or
+// coordinated by the server, see player.js).
 //
 // Each client has an id (?client=, random per page load if absent) and requests content under
 // /c/{id}/, so the server can pace it by the network trace selected for this client (?trace=).
@@ -12,7 +14,7 @@ const params = new URLSearchParams(location.search);
 // A generated id is never written to the URL: copying / duplicating the tab would otherwise
 // give two tabs the same id, and they'd share one trace on the server.
 const clientId = params.get("client") || `c-${Math.random().toString(36).slice(2, 6)}`;
-const MODES = ["sync", "dash", "dash-abr", "dash-catchup", "dash-abr-catchup"];
+const MODES = ["sync", "dash", "dash-abr", "dash-catchup", "dash-abr-catchup", "dash-abr-adaptive", "dash-abr-group"];
 const MODE = MODES.includes(params.get("mode")) ? params.get("mode") : "sync";
 const IS_DASH = MODE.startsWith("dash");
 
