@@ -12,6 +12,9 @@ const ABR = MODE.includes("abr");
 const CATCHUP = MODE.includes("catchup");
 const MANIFEST_URL = `/c/${clientId}/manifest.mpd${ABR ? "" : "?fixed=1"}`;
 const MAX_DRIFT = params.has("max_drift") ? Number(params.get("max_drift")) : NaN; // NaN = never seek
+// ?live_delay=<s>: dash.js's target live delay (default: the MPD's 3 s), e.g. a larger static delay
+// for every viewer. dash.js also caps its buffer at this delay.
+const LIVE_DELAY = params.has("live_delay") ? Number(params.get("live_delay")) : NaN;
 
 const PLAYER_SETTINGS = {
   streaming: {
@@ -57,6 +60,7 @@ async function join() {
       logEvent("join", {
         mode: MODE, trace: $("trace").value, ua: navigator.userAgent,
         abr: ABR, catchup: CATCHUP, max_drift: isNaN(MAX_DRIFT) ? null : MAX_DRIFT,
+        live_delay: isNaN(LIVE_DELAY) ? null : LIVE_DELAY,
       });
       break;
     }
@@ -70,6 +74,7 @@ async function join() {
   const p = dashjs.MediaPlayer().create();
   player = p;
   p.updateSettings(PLAYER_SETTINGS);
+  if (!isNaN(LIVE_DELAY)) p.updateSettings({ streaming: { delay: { liveDelay: LIVE_DELAY } } });
 
   // Ignore events from a player that has since been replaced by a rejoin.
   const on = (event, handler) => p.on(event, (e) => { if (player === p) handler(e); });

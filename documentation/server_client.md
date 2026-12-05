@@ -165,6 +165,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 	- modes turn them on: `?mode=dash-abr`, `dash-catchup`, `dash-abr-catchup` (`dash` = both off)
 	- ABR picks among the MPD's representations, so it needs a multi-bitrate video (`media/circles_30s_ladder`, see [create_new_video.md](create_new_video.md)). Modes without ABR request `manifest.mpd?fixed=1`, which lists only the server's fixed representation
 	- catch-up (dash.js 4.7.4 default mode) plays at 0.5x–1.5x, a sigmoid of latency − target, and holds 1x while stalled with a low buffer. `?max_drift=<s>` also lets it seek to the live point when the latency is more than that above the target (off by default)
+	- `?live_delay=<s>` overrides the target live delay (default: the MPD's 3 s). dash.js also caps its buffer at this delay (`MediaPlayerModel.getStableBufferTime` = min(stable buffer time, live delay)), so below the top rung a viewer never buffers more than about the live delay
 	- the `join` event logs `abr` / `catchup` / `max_drift`, dash samples log `rate` (`video.playbackRate`), and `chunk` events log the representation's nominal `bitrate`
 	- with catch-up on a link that can't sustain the bitrate, the slow viewer plays at 1.5x and drains its buffer faster: more stall time, and dash.js jumps forward over the empty buffer a couple of times (counted as skips)
 - target latency is the MPD's `suggestedPresentationDelay` (3 s)
