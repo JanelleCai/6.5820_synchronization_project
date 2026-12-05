@@ -148,19 +148,25 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - chunk N (covering `[N-1, N)` s) is only served once `now >= start + N` s, otherwise `404`; this is the hook for future server-side chunk selection
 - once the last chunk is available, the MPD gets `mediaPresentationDuration` and drops `minimumUpdatePeriod`, which ends the stream on the clients
 - `<UTCTiming>` points clients at `GET /time` so they sync clocks to the server (no internet time server needed on the AP)
+- **multiple bitrates**: the MPD can have several representations (e.g. `--media media/circles_30s_ladder/dash`). One is the **fixed representation** (`--fixed-rep <id>`, default the highest bitrate): what clients that don't adapt get, i.e. the sync path and dash modes without ABR (`manifest.mpd?fixed=1`). `/config` lists the `representations` and the `fixed_rep`; the mime type / codecs there are the fixed one's. File names come from the MPD's `SegmentTemplate` (`seg_NNNNN.m4s` for one representation, `seg_<rep>_NNNNN.m4s` for the ladder)
 
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /start` | Start / restart the simulated livestream. |
 | `GET /config` | Stream metadata + current live edge (JSON). |
 | `GET /time` | Server UTC time for client clock sync. |
-| `GET /manifest.mpd` | Live MPD (`503` before `/start`). |
-| `GET /init.m4s` | Init segment. |
-| `GET /seg_NNNNN.m4s` | Media chunk (`404` until it's "live"). |
+| `GET /manifest.mpd` | Live MPD (`503` before `/start`); `?fixed=1`: only the fixed representation. |
+| `GET /init.m4s` | Init segment of the fixed representation (`init_<rep>.m4s` for the others). |
+| `GET /seg_NNNNN.m4s`, `/seg_<rep>_NNNNN.m4s` | Media chunk (`404` until it's "live"). |
 | `GET /` | Client page. |
 
 **client**
 - dash.js settings: `streaming.abr.autoSwitchBitrate.video = false` (no ABR), `streaming.liveCatchup.enabled = false` (no playback-rate catch-up)
+	- modes turn them on: `?mode=dash-abr`, `dash-catchup`, `dash-abr-catchup` (`dash` = both off)
+	- ABR picks among the MPD's representations, so it needs a multi-bitrate video (`media/circles_30s_ladder`, see [create_new_video.md](create_new_video.md)). Modes without ABR request `manifest.mpd?fixed=1`, which lists only the server's fixed representation
+	- catch-up (dash.js 4.7.4 default mode) plays at 0.5x–1.5x, a sigmoid of latency − target, and holds 1x while stalled with a low buffer. `?max_drift=<s>` also lets it seek to the live point when the latency is more than that above the target (off by default)
+	- the `join` event logs `abr` / `catchup` / `max_drift`, dash samples log `rate` (`video.playbackRate`), and `chunk` events log the representation's nominal `bitrate`
+	- with catch-up on a link that can't sustain the bitrate, the slow viewer plays at 1.5x and drains its buffer faster: more stall time, and dash.js jumps forward over the empty buffer a couple of times (counted as skips)
 - target latency is the MPD's `suggestedPresentationDelay` (3 s)
 - "Join" waits until the live edge is >= 3 s; otherwise dash.js would start at t=0 with almost no buffer, and with catch-up disabled it would stall every chunk
 - shows playback position, live latency, buffer level, stall count, and the last chunk fetched
@@ -258,7 +264,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 
 ## Experiment Logging and Analysis
 - raw events are logged during runs; metrics ([metrics.md](metrics.md)) are computed offline, so $\epsilon$, weights, etc. can change without rerunning
-- each `POST /start` begins a new run, logged to `results/<YYYYmmdd-HHMMSS>/events.jsonl` on the **server** machine (`--results` to change; `results/` is gitignored), including browser runs on other devices
+- each `POST /start` begins a new run, logged to `results/<YYYYmmdd-HHMMSS>/artifacts/events.jsonl` on the **server** machine (`--results` to change; `results/` is gitignored), including browser runs on other devices
 - browser clients (both modes; shared code in [client/common.js](../client/common.js), playback events in each mode's script) buffer events and send them every second to `POST /log` (unshaped, so reporting doesn't compete with video downloads; `sendBeacon` on page close). Events tagged with an older run (sent just before a restart) are dropped
 - **run end**: once the stream has ended (last chunk available), the run ends when every client that joined has logged `ended` or `leave`, or after a grace period (`--grace-s`, default 30 s) for clients that hang or vanish. Waiting for the stream to end first means late joiners can't find the run already over. The server then writes `run_end`, closes the file, and runs `scripts/analyze.py` on the run (`--no-analyze` to skip). A restart mid-run ends it with reason `restarted` (not analyzed)
 - all `t` values are server epoch seconds: the client estimates its clock offset against `GET /time` (lowest RTT of 5, re-synced every 30 s) and converts its timestamps
@@ -284,7 +290,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 python scripts/analyze.py                         # latest run in results/ (also runs automatically when a run ends)
 python scripts/analyze.py results/<run> --epsilon 0.1 --from 5 --to 30
 ```
-- writes `results/<run>/plots/metrics.png` ($L_i(t)$ per client + mean, $S(t)$, $D(t)$, cumulative rebuffering time per client) and `results/<run>/summary.json` (time averages over `--from`/`--to`, default the whole run)
+- writes `results/<run>/metrics.png` ($L_i(t)$ per client + mean, $S(t)$, $D(t)$, cumulative rebuffering time per client) and `results/<run>/summary.json` (time averages over `--from`/`--to`, default the whole run)
 - warns if the run has no `run_end` (still running / server stopped) or had unfinished clients
 - $p_i(t)$ is linearly interpolated between a client's samples on a 0.1 s grid (`--dt`); a client only counts between its first and last sample
 - $E(t)$ = time since stream start, *not* capped at the video length: after the last chunk it keeps growing as if the stream continued, so $L_i$ stays meaningful while clients play out the end

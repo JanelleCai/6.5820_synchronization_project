@@ -12,7 +12,8 @@ vanish without a `leave`). Requiring the stream to have ended first means a late
 joiner can't find the run already over. A restart (new POST /start) also ends it.
 
 Layout:
-    results/<run>/events.jsonl      run = stream start time, e.g. 20261203-141502
+    results/<run>/artifacts/events.jsonl      run = stream start time, e.g. 20261203-141502
+(scripts/analyze.py writes the run's summary.json and metrics.png next to artifacts/)
 """
 
 import datetime as dt
@@ -43,8 +44,8 @@ class EventLog:
             self._end_run("restarted")
             name = started_at.astimezone().strftime("%Y%m%d-%H%M%S")
             self.run_dir = self.results_dir / name
-            self.run_dir.mkdir(parents=True, exist_ok=True)
-            self._file = open(self.run_dir / "events.jsonl", "a", encoding="utf-8")
+            (self.run_dir / "artifacts").mkdir(parents=True, exist_ok=True)
+            self._file = open(self.run_dir / "artifacts" / "events.jsonl", "a", encoding="utf-8")
             self.run_id = stream_info["started_at"]
             self._stream_end = started_at.timestamp() + stream_info["total_duration_s"]
             self._joined, self._done = set(), set()

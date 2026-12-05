@@ -10,18 +10,21 @@ Usage (from repo root, venv active):
     python experiments/run.py experiments/configs/dash_vs_sync.yaml
     python experiments/run.py <config> --dry-run                     # print the resolved runs only
     python experiments/run.py <config> --only mode=sync,repeat=1 --headed
+    python experiments/run.py <config> --only mode=sync --append results/<name>/<timestamp>   # add runs to an experiment
 
 Output: results/<name>/<YYYYmmdd-HHMMSS>/
     config.yaml                  the config as given
     summary.csv                  one row per run (metrics, per-group means, health)
+    compare.png                  all runs overlaid, one color per run (scripts/analyze.py compare())
     runs/<NNN>_<k>=<v>_.../
-        run.json                 resolved clients (id, group, mode, trace, join time, params) + metadata
-        events.jsonl             raw event log (server + clients)
-        summary.json, plots/     from scripts/analyze.py
-        server_history.json      sync decisions (GET /clients?history=true; empty for dash)
-        network.json             trace assignments at the end of the run
-        health.json              per client: timer lateness, dropped frames (overload check)
-        server.log, console.log  server output; browser console errors
+        summary.json, metrics.png  from scripts/analyze.py
+        artifacts/
+            run.json                 resolved clients (id, group, mode, trace, join time, params) + metadata
+            events.jsonl             raw event log (server + clients)
+            server_history.json      sync decisions (GET /clients?history=true; empty for dash)
+            network.json             trace assignments at the end of the run
+            health.json              per client: timer lateness, dropped frames (overload check)
+            server.log, console.log  server output; browser console errors
 """
 
 import argparse
@@ -62,6 +65,7 @@ CHROME_ARGS = [
 MAX_TIMER_LATE_P99_MS = 30
 
 CLIENT_KEYS = {"group", "count", "trace", "mode", "join_at_s", "params"}
+MODES = ("sync", "dash", "dash-abr", "dash-catchup", "dash-abr-catchup")  # client/common.js
 
 
 # --- config -------------------------------------------------------------------
@@ -105,8 +109,8 @@ def resolve_clients(cfg: dict, point: dict) -> list[dict]:
         if not isinstance(g["trace"], str):
             raise SystemExit(f"group {name!r}: a group has exactly one trace (got {g['trace']!r}); "
                              "split it into one group per trace")
-        if g["mode"] not in ("dash", "sync"):
-            raise SystemExit(f"group {name!r}: mode must be dash or sync, got {g['mode']!r}")
+        if g["mode"] not in MODES:
+            raise SystemExit(f"group {name!r}: mode must be one of {MODES}, got {g['mode']!r}")
         for n in range(1, g["count"] + 1):
             clients.append({
                 "id": f"{name}-{n}", "group": name, "mode": g["mode"], "trace": g["trace"],
@@ -133,7 +137,8 @@ def http_json(url: str, method: str = "GET"):
         return json.loads(res.read())
 
 
-def start_server(cfg: dict, run_dir: Path, log_file) -> tuple[subprocess.Popen, str]:
+def start_server(cfg: dict, art: Path, log_file) -> tuple[subprocess.Popen, str]:
+    """Server for one run; its event log goes under <art>/_server/ (moved into <art> at the end)."""
     s = cfg.get("server", {})
     port = s.get("port", 8100)
     with socket.socket() as sock:
@@ -145,9 +150,11 @@ def start_server(cfg: dict, run_dir: Path, log_file) -> tuple[subprocess.Popen, 
         "--media", str(ROOT / s.get("media", "media/circles_30s/dash")),
         "--rtt-ms", str(s.get("rtt_ms", 20)),
         "--grace-s", str(s.get("grace_s", 30)),
-        "--results", str(run_dir / "_server"),
+        "--results", str(art / "_server"),
         "--no-analyze",  # the runner analyzes, after moving the log into the run directory
     ]
+    if "fixed_rep" in s:  # representation for clients that don't adapt (default: highest bitrate)
+        cmd += ["--fixed-rep", str(s["fixed_rep"])]
     proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log_file, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
     deadline = time.time() + 20
@@ -158,7 +165,7 @@ def start_server(cfg: dict, run_dir: Path, log_file) -> tuple[subprocess.Popen, 
         except OSError:
             if proc.poll() is not None or time.time() > deadline:
                 proc.kill()
-                raise SystemExit(f"server didn't start; see {run_dir / 'server.log'}")
+                raise SystemExit(f"server didn't start; see {art / 'server.log'}")
             time.sleep(0.2)
 
 
@@ -170,8 +177,8 @@ def stop_server(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-def read_run_end(run_dir: Path) -> dict | None:
-    for log in (run_dir / "_server").glob("*/events.jsonl"):
+def read_run_end(art: Path) -> dict | None:
+    for log in (art / "_server").glob(f"*/{analyze.ARTIFACTS}/events.jsonl"):
         for line in log.read_text(encoding="utf-8").splitlines():
             if '"type":"run_end"' in line:
                 return json.loads(line)
@@ -199,12 +206,13 @@ async def open_client(browser: Browser, base: str, c: dict, console: list) -> Pa
 
 
 async def execute_run(cfg: dict, run: dict, run_dir: Path, headed: bool) -> dict:
-    run_dir.mkdir(parents=True)
+    art = run_dir / analyze.ARTIFACTS  # everything but the analysis results
+    art.mkdir(parents=True)
     clients = run["clients"]
     b = cfg.get("browser", {})
     console: list[str] = []
-    server_log = open(run_dir / "server.log", "w", encoding="utf-8")
-    proc, base = start_server(cfg, run_dir, server_log)
+    server_log = open(art / "server.log", "w", encoding="utf-8")
+    proc, base = start_server(cfg, art, server_log)
     try:
         traces = {t["name"] for t in http_json(f"{base}/traces")}
         if missing := {c["trace"] for c in clients} - traces:
@@ -244,32 +252,32 @@ async def execute_run(cfg: dict, run: dict, run_dir: Path, headed: bool) -> dict
             # The server ends the run once every client has ended (or after its grace period).
             timeout = (max(c["join_at_s"] for c in clients) + stream["total_duration_s"]
                        + stream["target_delay_s"] + cfg.get("server", {}).get("grace_s", 30) + 30)
-            while (run_end := read_run_end(run_dir)) is None:
+            while (run_end := read_run_end(art)) is None:
                 if time.monotonic() - t_start > timeout:
                     raise SystemExit(f"{run['name']}: no run_end after {timeout:.0f} s; see {run_dir}")
                 await asyncio.sleep(0.5)
 
             health = {c["id"]: await p.evaluate("__health()") for p, c in zip(pages, clients)}
-            (run_dir / "server_history.json").write_text(json.dumps(http_json(f"{base}/clients?history=true"), indent=1))
-            (run_dir / "network.json").write_text(json.dumps(http_json(f"{base}/network"), indent=1))
+            (art / "server_history.json").write_text(json.dumps(http_json(f"{base}/clients?history=true"), indent=1))
+            (art / "network.json").write_text(json.dumps(http_json(f"{base}/network"), indent=1))
             for br in browsers:
                 await br.close()
     finally:
         stop_server(proc)
         server_log.close()
 
-    # Move the server's log up into the run directory.
-    (log,) = (run_dir / "_server").glob("*/events.jsonl")
-    shutil.move(log, run_dir / "events.jsonl")
-    shutil.rmtree(run_dir / "_server")
-    (run_dir / "console.log").write_text("\n".join(console), encoding="utf-8")
-    (run_dir / "health.json").write_text(json.dumps(health, indent=1))
+    # Move the server's log into the run's artifacts.
+    (log,) = (art / "_server").glob(f"*/{analyze.ARTIFACTS}/events.jsonl")
+    shutil.move(log, art / "events.jsonl")
+    shutil.rmtree(art / "_server")
+    (art / "console.log").write_text("\n".join(console), encoding="utf-8")
+    (art / "health.json").write_text(json.dumps(health, indent=1))
     meta = {
         "name": run["name"], "sweep": run["sweep"], "clients": clients, "run_end": run_end,
         "git_commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip(),
         "user_agent": user_agent, "platform": platform.platform(), "server": cfg.get("server", {}),
     }
-    (run_dir / "run.json").write_text(json.dumps(meta, indent=1))
+    (art / "run.json").write_text(json.dumps(meta, indent=1))
     return health
 
 
@@ -300,6 +308,9 @@ def summary_row(run: dict, summary: dict, health: dict) -> dict:
         row[f"{g}_L_mean_s"] = sum(summary["L_per_client_s"][i] for i in ids) / len(ids) if ids else None
         row[f"{g}_stall_time_s"] = sum(summary["stall_time_s"][i] for i in ids) / len(ids) if ids else None
         row[f"{g}_skipped_s"] = sum(summary["skipped_s"][i] for i in ids) / len(ids) if ids else None
+        rates = [summary["bitrate_mean_kbps"][i] for i in ids if summary["bitrate_mean_kbps"][i] is not None]
+        row[f"{g}_bitrate_kbps"] = sum(rates) / len(rates) if rates else None
+        row[f"{g}_bitrate_switches"] = sum(summary["bitrate_switches"][i] for i in ids) / len(ids) if ids else None
     row["unfinished"] = " ".join((summary.get("run_end") or {}).get("unfinished", []))
     row["health_warnings"] = len(health_warnings(health))
     return row
@@ -311,6 +322,8 @@ def main() -> None:
     parser.add_argument("--only", default="", help="run only sweep points matching k=v[,k=v...]")
     parser.add_argument("--headed", action="store_true", help="show the browser windows")
     parser.add_argument("--dry-run", action="store_true", help="print the resolved runs and exit")
+    parser.add_argument("--append", type=Path, metavar="EXPERIMENT_DIR",
+                        help="add the runs to this existing experiment (e.g. after adding a mode to the sweep)")
     args = parser.parse_args()
 
     cfg = yaml.safe_load(args.config.read_text())
@@ -328,11 +341,19 @@ def main() -> None:
                 print(f"  {c['id']:<16} {c['mode']:<5} {c['trace']:<20} join {c['join_at_s']:5.2f} s  {c['params'] or ''}")
         return
 
-    out = ROOT / "results" / cfg["name"] / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    out.mkdir(parents=True)
+    rows = []
+    if args.append:
+        # Add runs to an existing experiment: its summary.csv and compare.png then cover all of them.
+        out = args.append
+        if clash := [r["name"] for r in runs if (out / "runs" / r["name"]).exists()]:
+            raise SystemExit(f"{out} already has runs {clash}")
+        with open(out / "summary.csv", newline="") as f:
+            rows = list(csv.DictReader(f))
+    else:
+        out = ROOT / "results" / cfg["name"] / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        out.mkdir(parents=True)
     shutil.copy(args.config, out / "config.yaml")
     a = cfg.get("analysis", {})
-    rows = []
     for r in runs:
         print(f"[{r['index'] + 1}/{len(runs)}] {r['name']} ({len(r['clients'])} clients)", flush=True)
         run_dir = out / "runs" / r["name"]
@@ -350,7 +371,9 @@ def main() -> None:
             w = csv.DictWriter(f, fields)
             w.writeheader()
             w.writerows(rows)
-    print(f"results: {out}")
+    compare = analyze.compare(out, a.get("epsilon_s", 0.1), a.get("dt", 0.1), a.get("from_s"), a.get("to_s"),
+                              a.get("compare_group"))
+    print(f"results: {out}\ncomparison plot: {compare}")
 
 
 if __name__ == "__main__":
