@@ -162,11 +162,21 @@ setInterval(async () => {
     `${pingsLost ? `; ${pingsLost} failed` : ""})`;
 }, 1000);
 
-// Rejoin automatically if the stream is restarted (by any client or a POST /start).
+// Keep idle pages informed when another page starts the stream, and rejoin automatically
+// if the stream is restarted.
 setInterval(async () => {
-  if (joinedStartedAt === null) return;
   const cfg = await getConfig();
-  if (joinedStartedAt !== null && cfg.started_at !== joinedStartedAt) join();
+  if (joinedStartedAt === null) {
+    if (joinId === 0) {
+      $("status").textContent = !cfg.started
+        ? "idle"
+        : cfg.ended
+          ? "stream ended; click Start for a new run"
+          : "stream started; click Join";
+    }
+    return;
+  }
+  if (cfg.started_at !== joinedStartedAt) join();
 }, 1000);
 
 // Load the mode's player script.

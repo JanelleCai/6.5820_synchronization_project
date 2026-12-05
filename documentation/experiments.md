@@ -71,4 +71,6 @@ All clients share one machine. If it is overloaded, the sync client carries out 
 - Every client shares the machine's clock, so the sync client's clock-offset estimate is ~0 and not really exercised. The AP runs test that.
 - Each trace is an independent link (no shared WiFi contention); see [server_client.md](server_client.md#network-emulation-trace-paced-server).
 
+For the same mode matrix using physical devices on a real AP, use [experiments_ap.md](experiments_ap.md) and `experiments/run_ap.py`. The YAML runner itself remains a single-machine headless experiment.
+
 **verified** (5 clients: 3 × 12 Mbps, 1 × 0.6 Mbps, 1 more 12 Mbps viewer joining at ~5 s): dash: slow viewer drifts to ~13 s behind, D grows to ~4 s, S stays at 0.6; sync: everyone within ~0.6 s at all times, D drops back to ~0.03 s at each chunk start of the slow viewer. All timers p99 ≤ 19 ms.
