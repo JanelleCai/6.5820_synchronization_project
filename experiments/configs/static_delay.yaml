@@ -1,0 +1,36 @@
+# Control: is a larger delay alone enough? Stock dash.js ABR + catch-up, but every viewer targets
+# a static 5.5 s (about where dash-abr-group settled on these links) instead of 3 s.
+# Same viewers as venue_mix.yaml: one good, one with periodic outages, one oscillating, one that drops
+# to 0.3 Mbps after 20 s.
+# Run: python experiments/run.py experiments/configs/static_delay.yaml
+name: static_delay
+description: stock dash-abr-catchup with a static 5.5 s target delay for every viewer (control for dash-abr-group)
+
+sweep:
+  repeat: [1, 2]
+  mode: [dash-abr-catchup]
+
+server:
+  media: media/circles_60s_ladder/dash
+  rtt_ms: 20
+  port: 8100
+  grace_s: 45
+
+browser:
+  channel: chrome
+  headless: true
+  clients_per_browser: 10
+
+defaults:
+  mode: ${mode}
+  join_at_s: 0
+  params: {live_delay: 5.5}   # ~ the delay dash-abr-group settled at
+
+clients:
+  - {group: fast, count: 1, trace: flat_12mbps}
+  - {group: outage, count: 1, trace: outage3s_every15s_3mbps}
+  - {group: square, count: 1, trace: square_2mbps_0.25mbps_10s}
+  - {group: step, count: 1, trace: step_2mbps_to_0.3mbps_at20s}
+
+analysis:
+  epsilon_s: 0.1

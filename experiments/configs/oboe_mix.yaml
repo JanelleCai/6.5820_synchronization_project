@@ -1,0 +1,34 @@
+# Real variable links: one good viewer + one viewer on each of the four Oboe traces
+# (documentation/traces.md). Per-viewer approaches vs the server-coordinated group delay.
+# Run: python experiments/run.py experiments/configs/oboe_mix.yaml
+name: oboe_mix
+description: 1 fast + 4 Oboe-trace viewers; dash-abr, dash-abr-catchup, dash-abr-adaptive, dash-abr-group
+
+sweep:
+  mode: [dash-abr, dash-abr-catchup, dash-abr-adaptive, dash-abr-group]
+
+server:
+  media: media/circles_60s_ladder/dash
+  rtt_ms: 20
+  port: 8100
+  grace_s: 45
+
+browser:
+  channel: chrome
+  headless: true
+  clients_per_browser: 10
+
+defaults:
+  mode: ${mode}
+  join_at_s: 0
+  params: {}
+
+clients:
+  - {group: fast, count: 1, trace: flat_12mbps}
+  - {group: oboe265, count: 1, trace: oboe265_1.0mbps}
+  - {group: oboe2, count: 1, trace: oboe2_1.3mbps}
+  - {group: oboe329, count: 1, trace: oboe329_1.6mbps}
+  - {group: oboe43, count: 1, trace: oboe43_1.4mbps}
+
+analysis:
+  epsilon_s: 0.1

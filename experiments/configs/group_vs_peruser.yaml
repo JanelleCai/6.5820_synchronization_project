@@ -1,0 +1,40 @@
+# Per-viewer latency control vs server-coordinated (group) target delay, same impaired links as
+# peruser_failures.yaml plus a flat 0.6 Mbps control. dash-abr-adaptive and dash-abr-group run the
+# same controller (client/player.js); only the target differs (own need vs the group's max need).
+# 3 viewers on a good link + 1 "impaired" viewer whose link misbehaves in a specific way
+# (traces from scripts/make_traces.py, see documentation/traces.md).
+# Run: python experiments/run.py experiments/configs/group_vs_peruser.yaml
+name: group_vs_peruser
+description: dash-abr, dash-abr-catchup, dash-abr-adaptive, dash-abr-group; 3 fast + 1 impaired viewer
+
+sweep:
+  mode: [dash-abr, dash-abr-catchup, dash-abr-adaptive, dash-abr-group]
+  impaired: [flat_0.6mbps, outage3s_every15s_3mbps, square_2mbps_0.25mbps_10s, step_2mbps_to_0.3mbps_at20s, flat_0.1mbps]
+
+server:
+  media: media/circles_60s_ladder/dash   # 60 s, 5 rungs 145 kbps - 3 Mbps
+  rtt_ms: 20
+  port: 8100
+  grace_s: 45       # a viewer below the lowest rung finishes well after the stream ends
+
+browser:
+  channel: chrome
+  headless: true
+  clients_per_browser: 10
+
+defaults:
+  mode: ${mode}
+  join_at_s: 0
+  params: {}
+
+clients:
+  - group: fast
+    count: 3
+    trace: flat_12mbps
+  - group: impaired
+    count: 1
+    trace: ${impaired}
+
+analysis:
+  epsilon_s: 0.1
+  compare_group: impaired
