@@ -1,0 +1,40 @@
+# Compare DASH ABR + catch-up with timestamp sync, shared sync pacing, and sync with per-viewer ABR.
+# Every viewer in a run uses the same mode.
+# Run: python experiments/run.py experiments/configs/dash_variants_fixed730.yaml
+#
+# Uses the 5-bitrate ladder (145 kbps 234p ... 3 Mbps 720p; documentation/create_new_video.md).
+# Same as dash_variants.yaml, but modes without ABR get the 730 kbps rendition. Sync still adapts.
+name: dash_variants_fixed730_variable_trace
+description: dash-abr-catchup and sync variants, fixed rendition 730 kbps for non-ABR DASH, 3 fast + 1 slow viewer
+
+sweep:
+  mode: [dash-abr-catchup, sync, sync-group-pacing, sync-abr-group]
+
+server:
+  media: media/circles_30s_ladder/dash
+  fixed_rep: "2" # 768x432, 730 kbps for sync/sync-group-pacing and dash modes without ABR
+  rtt_ms: 20
+  port: 8100
+  grace_s: 30
+
+browser:
+  channel: chrome
+  headless: true
+  clients_per_browser: 10
+
+defaults:
+  mode: ${mode}
+  join_at_s: 0
+  params: {} # e.g. {max_drift: 5} lets the catch-up modes seek to the live point
+
+clients:
+  - group: fast
+    count: 3
+    trace: oboe329_1.6mbps
+  - group: slow
+    count: 1
+    trace: oboe265_1.0mbps
+
+analysis:
+  epsilon_s: 0.1
+  compare_group: slow # compare.png: live delay / rebuffering / skipped panels show only this group

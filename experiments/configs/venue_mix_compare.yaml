@@ -1,0 +1,34 @@
+# A venue where every viewer has a different kind of bad link at the same time: one good, one with
+# periodic outages, one oscillating, one that drops to 0.3 Mbps after 20 s
+# (scripts/make_traces.py, documentation/traces.md).
+# Run: python experiments/run.py experiments/configs/venue_mix.yaml
+name: venue_mix
+description: fast + outage + square + step viewers; dash-abr-catchup,  dash-abr-group, sync-abr-group
+
+sweep:
+  mode: [dash-abr-catchup, dash-abr-group, sync-abr-group]
+
+server:
+  media: media/circles_60s_ladder/dash
+  rtt_ms: 20
+  port: 8100
+  grace_s: 45
+
+browser:
+  channel: chrome
+  headless: true
+  clients_per_browser: 10
+
+defaults:
+  mode: ${mode}
+  join_at_s: 0
+  params: {}
+
+clients:
+  - { group: fast, count: 1, trace: flat_12mbps }
+  - { group: outage, count: 1, trace: outage3s_every15s_3mbps }
+  - { group: square, count: 1, trace: square_2mbps_0.25mbps_10s }
+  - { group: step, count: 1, trace: step_2mbps_to_0.3mbps_at20s }
+
+analysis:
+  epsilon_s: 0.1

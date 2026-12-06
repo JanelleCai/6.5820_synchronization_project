@@ -41,12 +41,12 @@ Use one of these profile names:
 
 | Experiment               | Media / server options                                              | Runs, in order                                                      |
 | ------------------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `dash_vs_sync`           | Single-bitrate circles video                                        | `dash` x2, `sync` x2, interleaved as `dash`, `sync`, `dash`, `sync` |
-| `dash_variants`          | Circles bitrate ladder                                              | `dash`, `dash-abr`, `dash-catchup`, `dash-abr-catchup`, `sync`      |
-| `dash_variants_bbb`      | Big Buck Bunny bitrate ladder                                       | Same five modes                                                     |
-| `dash_variants_fixed730` | Circles ladder; fixed representation 2 (730 kbps) for non-ABR modes | Same five modes                                                     |
+| `dash_vs_sync`           | Single-bitrate circles video                                        | `dash-abr-catchup`, `sync`, `sync-group-pacing`, `sync-abr-group` x2 |
+| `dash_variants`          | Circles bitrate ladder                                              | `dash-abr-catchup`, `sync`, `sync-group-pacing`, `sync-abr-group`   |
+| `dash_variants_bbb`      | Big Buck Bunny bitrate ladder                                       | Same four modes                                                     |
+| `dash_variants_fixed730` | Circles ladder; fixed representation 2 (730 kbps) for non-ABR DASH | Same four modes                                                     |
 
-To run the entire set represented by the checked-in YAMLs, run the helper four times, once for each profile in the table. That is 19 individual runs total: four for `dash_vs_sync` and five for each variants profile. Each invocation starts a fresh server/results folder. Keep the same set of device IDs and order across all invocations.
+To run the entire set represented by the checked-in YAMLs, run the helper four times, once for each profile in the table. That is 20 individual runs total: eight for `dash_vs_sync` and four for each variants profile. Each invocation starts a fresh server/results folder. Keep the same set of device IDs and order across all invocations.
 
 For a preview without starting a server:
 
@@ -59,6 +59,26 @@ The number of devices is determined by the IDs you pass. For example, to use two
 ```sh
 python experiments/run_ap.py --experiment dash_vs_sync --server-ip 172.16.42.42 --clients viewer1 viewer2
 ```
+
+## ABR and synchronized-ABR AP comparison
+
+Use the dedicated runner to compare `dash-abr-catchup`, `dash-abr-group`, and `sync-abr-group` on the same 5-representation circles ladder. It runs each mode twice and measures AP goodput before playback:
+
+```sh
+python experiments/run_ap_abr_sync.py --server-ip 172.16.42.42 --clients laptop phone tablet tv
+```
+
+The capacity preflight prints one `/client/ap_capacity_probe.html?client=...` URL per device. Open those pages and leave them in the foreground. After you confirm in the terminal, the helper measures each viewer individually, one at a time, then measures all viewers concurrently. Each phase is coordinated to start together, and its duration defaults to 8 seconds; change it with `--capacity-duration-s 12` (allowed range: 2–30 seconds). These probes finish before the video runs begin, so probe traffic does not overlap playback.
+
+The session-level `capacity.json` contains each viewer's isolated and concurrent HTTP goodput, plus the sum of concurrent viewer goodputs. It estimates the throughput available from these devices to the wired server under the tested AP conditions; it is not the AP's advertised or PHY link rate, and the result can be limited by a device, browser, server, or other traffic. Each run's `ap_run.json` also includes per-viewer chunk-transfer goodput and aggregate goodput during active transfers. That passive playback metric describes delivered video data, not saturated AP capacity.
+
+To preview the six-run matrix without starting the server:
+
+```sh
+python experiments/run_ap_abr_sync.py --clients laptop phone tablet tv --list-only
+```
+
+After the preflight, the helper prints the usual video URLs. For each run, load the URLs on all devices, press Enter, click **Start stream** exactly once, and click **Join** on every device as described below.
 
 ## Per-run procedure
 

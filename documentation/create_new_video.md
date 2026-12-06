@@ -106,7 +106,7 @@ ffmpeg -i ../source/circles.mp4 -an \
 | `-g 30 -keyint_min 30 -sc_threshold 0 -flags +cgop` | As above; identical for every rendition, so keyframes (and segments) line up and players can switch at any segment. |
 | `$RepresentationID$` in the segment names | Rendition id (0-4), so the renditions' files don't collide. |
 
-Serve it with `python server/server.py --media media/circles_30s_ladder/dash` (or `server.media` in an experiment config). Clients that don't adapt (the sync client, dash modes without ABR) get one fixed rendition, by default the highest; `--fixed-rep <id>` picks another. See [server_client.md](server_client.md).
+Serve it with `python server/server.py --media media/circles_30s_ladder/dash` (or `server.media` in an experiment config). `sync` and `sync-group-pacing`, plus dash modes without ABR, use one fixed rendition, by default the highest; `--fixed-rep <id>` picks another. `sync-abr-group` adapts each viewer across the ladder. See [server_client.md](server_client.md).
 
 ## Real Content: Big Buck Bunny (capped VBR)
 The circles video is trivially easy to compress, so its segment sizes are whatever the rate control forces. `media/bbb_30s_ladder` is 30 s of [Big Buck Bunny](https://peach.blender.org/), the open-source Blender film, encoded the way real streaming services encode: the same 5-rung ladder, but **capped VBR**, so segment sizes follow the content.

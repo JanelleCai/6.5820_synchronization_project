@@ -13,6 +13,7 @@ from sync import (
     GROUP_RECOVERY_RATE,
     GROUP_SLOW_RATE,
     Report,
+    Sent,
     StreamClock,
     SyncController,
     clock_sample,
@@ -182,6 +183,86 @@ class ControllerTest(unittest.TestCase):
 
         self.assertEqual(state["group_playback_rate"], 1.0)
         self.assertEqual(state["group_target_delay_s"], self.c.target_delay)
+
+    def test_periodic_reports_refresh_buffer_without_clearing_sent_chunks(self):
+        now = START + 10
+        for client in ("A", "B"):
+            self.sync.on_playback_report(client, report(1, 8.5, 1.5, now), now)
+            self.sync.clients[client].sent[1] = Sent(
+                1, now, now, now, CHUNK, 0.5, {}
+            )
+
+        updated_at = now + 1
+        for client in ("A", "B"):
+            stale = self.sync.clients[client]
+            self.assertAlmostEqual(
+                stale.buffered_end() - stale.playhead_at(updated_at), 0.5
+            )
+            self.sync.on_playback_report(
+                client, report(2, 9.5, 1.5, updated_at), updated_at
+            )
+            self.assertIn(1, self.sync.clients[client].sent)
+
+        state = self.sync.pacing_state(updated_at, self.c)
+
+        self.assertEqual(state["group_playback_rate"], 1.0)
+        self.assertEqual(state["group_target_delay_s"], self.c.target_delay)
+
+    def test_abr_selects_representation_from_per_client_throughput(self):
+        ladder = StreamClock(
+            START, 1.0, 1, 30, 3.0, (300_000,) * 30,
+            {
+                "low": (40_000,) * 30,
+                "mid": (80_000,) * 30,
+                "high": (300_000,) * 30,
+            },
+            {"low": 365_000, "mid": 730_000, "high": 3_000_000},
+        )
+        self.sync.on_request("A", report(1, 0.0, 0.0, START + 10, playing=False), START + 10)
+
+        startup = self.sync.choose("A", START + 10, ladder)
+        self.assertEqual(startup.representation, "low")
+
+        self.sync.clients["A"].throughput = 125_000
+        adapted = self.sync.choose("A", START + 10, ladder)
+        self.assertEqual(adapted.representation, "mid")
+        self.assertAlmostEqual(adapted.predicted_download, 80_000 / 125_000)
+
+        self.sync.clients["A"].throughput = 4_000_000
+        fast = self.sync.choose("A", START + 10, ladder)
+        self.assertEqual(fast.representation, "high")
+
+        self.sync.on_request("B", report(1, 0.0, 0.0, START + 10, playing=False), START + 10)
+        self.sync.clients["B"].throughput = 50_000
+        slow = self.sync.choose("B", START + 10, ladder)
+        self.assertEqual(slow.representation, "low")
+        for client, decision in (("A", fast), ("B", slow)):
+            play_at = START + 10 + decision.predicted_download + self.sync.clients[client].start_delay
+            self.assertAlmostEqual(
+                self.sync.group_point(play_at, ladder), decision.play_from, places=5
+            )
+
+    def test_sync_without_group_pacing_uses_fixed_representation(self):
+        fixed = StreamClock(
+            START, 1.0, 1, 30, 3.0, (300_000,) * 30,
+            {"low": (40_000,) * 30, "fixed": (80_000,) * 30},
+            {"low": 365_000, "fixed": 730_000},
+            "fixed",
+        )
+        now = START + 10
+        self.sync.on_request("A", report(1, 0.0, 0.0, now, playing=False), now)
+        self.sync.pacer.set_rate(GROUP_SLOW_RATE, now, fixed)
+
+        decision = self.sync.choose(
+            "A", now, fixed, pacing_enabled=False, abr_enabled=False
+        )
+
+        self.assertEqual(decision.representation, "fixed")
+        self.assertEqual(decision.lag, fixed.group_point(now) - 0.0)
+        self.assertEqual(self.sync.pacer.rate, GROUP_SLOW_RATE)
+        state = self.sync.pacing_state(now + 1, fixed, pacing_enabled=False)
+        self.assertEqual(state["group_playback_rate"], 1.0)
+        self.assertEqual(state["group_target_delay_s"], fixed.target_delay)
 
     def test_starting_viewer_counts_toward_pacing_quorum(self):
         now = START + 10

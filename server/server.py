@@ -25,11 +25,13 @@ import argparse
 import asyncio
 import datetime as dt
 import json
+import math
 import re
 import subprocess
 import sys
 import threading
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -86,8 +88,8 @@ class LiveStream:
 
     The MPD can have several representations (bitrates; see scripts/make_chunks.py --ladder),
     all with the same segment timing. One of them, `fixed_rep` (default: the highest bitrate),
-    is the stream for clients that don't adapt: the sync path, and dash clients without ABR
-    (they get an MPD with only that representation, `live_mpd(fixed_only=True)`).
+    is the stream for clients that don't adapt: sync / sync-group-pacing and dash clients without
+    ABR. `sync-abr-group` selects among all representations.
     """
 
     def __init__(self, media_dir: Path, fixed_rep: str | None = None):
@@ -110,7 +112,9 @@ class LiveStream:
         self.mime_type = rep_el.get("mimeType", "video/mp4")
         self.codecs = rep_el.get("codecs", "")
         self.rep_info = [{"id": r, "bandwidth": int(reps[r].get("bandwidth", 0)),
-                          "width": int(reps[r].get("width", 0)), "height": int(reps[r].get("height", 0))}
+                          "width": int(reps[r].get("width", 0)), "height": int(reps[r].get("height", 0)),
+                          "mime_type": reps[r].get("mimeType", "video/mp4"),
+                          "codecs": reps[r].get("codecs", "")}
                          for r in self.reps]
 
         # Every servable file name -> ("init", rep) or ("seg", rep, number). Assumes all
@@ -126,7 +130,17 @@ class LiveStream:
             for k in range(self.num_segments):
                 self.files[_fill(t.get("media"), r, self.start_number + k)] = ("seg", r, self.start_number + k)
         self._paths = {v: media_dir / name for name, v in self.files.items()}
-        self.sizes = tuple(self.chunk_path(self.start_number + k).stat().st_size for k in range(self.num_segments))
+        self.representation_sizes = {
+            rep: tuple(
+                self.chunk_path(self.start_number + k, rep).stat().st_size
+                for k in range(self.num_segments)
+            )
+            for rep in self.reps
+        }
+        self.sizes = self.representation_sizes[self.fixed_rep]
+        self.representation_bandwidths = {
+            item["id"]: item["bandwidth"] for item in self.rep_info
+        }
         self.total_duration = self.num_segments * self.seg_duration
         # How far behind the live edge clients should play (MPD suggestedPresentationDelay).
         self.target_delay = 3 * self.seg_duration
@@ -164,7 +178,9 @@ class LiveStream:
         if self.started_at is None:
             return None
         return StreamClock(self.started_at.timestamp(), self.seg_duration, self.start_number,
-                           self.num_segments, self.target_delay, self.sizes)
+                           self.num_segments, self.target_delay, self.sizes,
+                           self.representation_sizes, self.representation_bandwidths,
+                           self.fixed_rep)
 
     def is_available(self, number: int) -> bool:
         k = number - self.start_number
@@ -258,6 +274,20 @@ def create_app(
 
     app = FastAPI(title="DASH live simulation server")
     no_cache = {"Cache-Control": "no-store"}
+    capacity_probe = {
+        "phase_id": None,
+        "phase": None,
+        "clients": [],
+        "ready": set(),
+        "start_at": None,
+        "duration_s": 0.0,
+        "reports": {},
+    }
+
+    def sync_mode_features(mode: str) -> tuple[bool, bool]:
+        if mode not in {"sync", "sync-group-pacing", "sync-abr-group"}:
+            raise HTTPException(400, f"unknown sync mode {mode!r}")
+        return mode != "sync", mode == "sync-abr-group"
 
     @app.post("/start")
     async def start():
@@ -266,14 +296,21 @@ def create_app(
         return stream.config()
 
     @app.get("/config")
-    async def config(response: Response):
+    async def config(response: Response, mode: str = "sync"):
         response.headers.update(no_cache)
         config = stream.config()
         clock = stream.clock()
+        pacing_enabled = mode in {"sync-group-pacing", "sync-abr-group"}
         if clock is None:
-            config.update(group_playback_rate=1.0, group_target_delay_s=stream.target_delay)
+            config.update(
+                group_playback_rate=1.0,
+                group_target_delay_s=stream.target_delay,
+                group_reporting_viewers=0,
+                group_playing_viewers=0,
+                group_low_buffer_viewers=0,
+            )
         else:
-            config.update(sync.pacing_state(time.time(), clock))
+            config.update(sync.pacing_state(time.time(), clock, pacing_enabled))
         return config
 
     @app.get("/time")
@@ -295,6 +332,146 @@ def create_app(
         events = [{**e, "client": body["client"]} for e in body["events"]]
         log.write(events)
         return {"logged": len(events)}
+
+    @app.post("/capacity-probe/phase")
+    async def create_capacity_probe_phase(body: dict = Body(...)):
+        clients = body.get("clients")
+        phase = body.get("phase")
+        try:
+            duration_s = float(body.get("duration_s", 8))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, "duration_s must be a number") from exc
+        if (
+            not isinstance(clients, list)
+            or not clients
+            or any(not isinstance(client, str) or not client for client in clients)
+            or len(set(clients)) != len(clients)
+        ):
+            raise HTTPException(400, "clients must be a non-empty list of unique IDs")
+        if not isinstance(phase, str) or not phase:
+            raise HTTPException(400, "phase must be a non-empty string")
+        if not 2 <= duration_s <= 30:
+            raise HTTPException(400, "duration_s must be between 2 and 30 seconds")
+        capacity_probe.update(
+            phase_id=uuid.uuid4().hex,
+            phase=phase,
+            clients=clients,
+            ready=set(),
+            start_at=None,
+            duration_s=duration_s,
+            reports={},
+        )
+        return {
+            "phase_id": capacity_probe["phase_id"],
+            "clients": clients,
+            "duration_s": duration_s,
+        }
+
+    @app.get("/capacity-probe/state")
+    async def capacity_probe_state(client: str):
+        phase_id = capacity_probe["phase_id"]
+        return {
+            "phase_id": phase_id,
+            "phase": capacity_probe["phase"],
+            "included": client in capacity_probe["clients"],
+            "start_at": capacity_probe["start_at"],
+            "start_in_s": (
+                max(capacity_probe["start_at"] - time.time(), 0)
+                if capacity_probe["start_at"] is not None
+                else None
+            ),
+            "duration_s": capacity_probe["duration_s"],
+        }
+
+    @app.post("/capacity-probe/ready")
+    async def capacity_probe_ready(body: dict = Body(...)):
+        client = body.get("client")
+        if body.get("phase_id") != capacity_probe["phase_id"]:
+            raise HTTPException(409, "capacity probe phase changed")
+        if client not in capacity_probe["clients"]:
+            raise HTTPException(400, "client is not part of this capacity probe")
+        capacity_probe["ready"].add(client)
+        return {"ready": sorted(capacity_probe["ready"])}
+
+    @app.post("/capacity-probe/start")
+    async def start_capacity_probe(body: dict = Body(...)):
+        if body.get("phase_id") != capacity_probe["phase_id"]:
+            raise HTTPException(409, "capacity probe phase changed")
+        if capacity_probe["start_at"] is not None:
+            raise HTTPException(409, "capacity probe has already started")
+        missing = set(capacity_probe["clients"]) - capacity_probe["ready"]
+        if missing:
+            raise HTTPException(409, f"clients are not ready: {sorted(missing)}")
+        capacity_probe["start_at"] = time.time() + 5.0
+        return {"start_at": capacity_probe["start_at"]}
+
+    @app.get("/capacity-probe/status")
+    async def capacity_probe_status(phase_id: str):
+        if phase_id != capacity_probe["phase_id"]:
+            raise HTTPException(404, "capacity probe phase not found")
+        return {
+            "phase_id": phase_id,
+            "phase": capacity_probe["phase"],
+            "clients": capacity_probe["clients"],
+            "ready": sorted(capacity_probe["ready"]),
+            "start_at": capacity_probe["start_at"],
+            "reports": capacity_probe["reports"],
+        }
+
+    @app.post("/capacity-probe/result")
+    async def capacity_probe_result(body: dict = Body(...)):
+        phase_id = body.get("phase_id")
+        client = body.get("client")
+        if phase_id != capacity_probe["phase_id"]:
+            raise HTTPException(409, "capacity probe phase changed")
+        if client not in capacity_probe["clients"]:
+            raise HTTPException(400, "client is not part of this capacity probe")
+        if capacity_probe["start_at"] is None or time.time() < capacity_probe["start_at"]:
+            raise HTTPException(409, "capacity probe has not started")
+        if client in capacity_probe["reports"]:
+            raise HTTPException(409, "client has already reported this phase")
+        try:
+            received_bytes = body["received_bytes"]
+            duration_s = float(body["duration_s"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(400, "received_bytes and duration_s must be numbers") from exc
+        if (
+            isinstance(received_bytes, bool)
+            or not isinstance(received_bytes, int)
+            or received_bytes <= 0
+            or not math.isfinite(duration_s)
+            or duration_s <= 0
+        ):
+            raise HTTPException(400, "received_bytes and duration_s must be positive")
+        report = {
+            "client": client,
+            "received_bytes": received_bytes,
+            "duration_s": duration_s,
+            "goodput_mbps": round(received_bytes * 8 / duration_s / 1e6, 3),
+        }
+        capacity_probe["reports"][client] = report
+        return {"reported": True}
+
+    @app.get("/capacity-probe/data")
+    async def capacity_probe_data(phase_id: str, client: str):
+        if phase_id != capacity_probe["phase_id"]:
+            raise HTTPException(409, "capacity probe phase changed")
+        if client not in capacity_probe["clients"]:
+            raise HTTPException(403, "client is not part of this capacity probe")
+        if capacity_probe["start_at"] is None or time.time() < capacity_probe["start_at"]:
+            raise HTTPException(425, "capacity probe has not started")
+
+        async def payload():
+            block = bytes(64 * 1024)
+            for _ in range(128):
+                yield block
+                await asyncio.sleep(0)
+
+        return StreamingResponse(
+            payload(),
+            media_type="application/octet-stream",
+            headers={**no_cache, "Content-Length": str(8 * 1024 * 1024)},
+        )
 
     # --- network emulation ------------------------------------------------
 
@@ -373,8 +550,11 @@ def create_app(
 
     @app.get("/next-chunk")
     @app.get("/c/{client}/next-chunk")
-    async def next_chunk(request: Request, client: str | None = None):
-        """Server-chosen next chunk for this viewer (see sync.py). Held until it should be sent."""
+    async def next_chunk(
+        request: Request, client: str | None = None, mode: str = "sync"
+    ):
+        """Server-chosen next chunk and representation (see sync.py). Held until it should be sent."""
+        pacing_enabled, abr_enabled = sync_mode_features(mode)
         arrival = time.time()  # before any hold or network queue
         clock = stream.clock()
         if clock is None:
@@ -386,7 +566,9 @@ def create_app(
             raise HTTPException(400, str(exc)) from exc
         sync.on_request(name, report, arrival)
         while True:
-            decision = sync.choose(name, time.time(), clock)
+            decision = sync.choose(
+                name, time.time(), clock, pacing_enabled, abr_enabled
+            )
             if decision.chunk is None:
                 return Response(status_code=204, headers={**no_cache, "X-Stream-End": "1"})
             wait = decision.wait_until - time.time()
@@ -396,10 +578,14 @@ def create_app(
             if stream.clock() != clock:  # restarted while holding
                 raise HTTPException(409, "stream restarted")
         released = time.time()
-        data = stream.chunk_path(decision.chunk).read_bytes()
+        representation = decision.representation or stream.fixed_rep
+        data = stream.chunk_path(decision.chunk, representation).read_bytes()
 
         def on_release(server_ts: float) -> dict:
-            sync.commit(name, report.seq, decision, arrival, released, server_ts, len(data), clock)
+            sync.commit(
+                name, report.seq, decision, arrival, released, server_ts, len(data),
+                clock, pacing_enabled,
+            )
             st = sync.clients[name]
             return {
                 "X-Chunk-Number": str(decision.chunk),
@@ -408,6 +594,8 @@ def create_app(
                 "X-Skipped": f"{decision.skipped:.6f}",
                 "X-Sync-Lag": f"{decision.lag:.6f}",
                 "X-Predicted-Download": f"{decision.predicted_download:.6f}",
+                "X-Representation": representation,
+                "X-Bitrate": str(stream.representation_bandwidths[representation]),
                 "X-Server-Arrival-Ts": f"{arrival * 1000:.3f}",
                 "X-Server-Ts": f"{server_ts * 1000:.3f}",
                 "X-Clock-Offset": f"{(st.theta or 0) * 1000:.3f}",
@@ -433,6 +621,28 @@ def create_app(
     async def clients(history: bool = False):
         """Per-viewer sync state: position, buffer, lag vs the group point, offset, throughput."""
         return sync.table(time.time(), stream.clock(), history)
+
+    @app.post("/c/{client}/sync-state")
+    async def sync_state(
+        client: str, request: Request, response: Response, mode: str = "sync"
+    ):
+        """Refresh playback position and buffer between chunk requests."""
+        pacing_enabled, _ = sync_mode_features(mode)
+        clock = stream.clock()
+        started_at = stream.started_at
+        if clock is None or started_at is None:
+            raise HTTPException(503, "stream not started; POST /start first")
+        try:
+            report = parse_report(request.headers)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        now = time.time()
+        sync.on_playback_report(client, report, now)
+        response.headers.update(no_cache)
+        return {
+            "started_at": _iso(started_at),
+            **sync.pacing_state(time.time(), clock, pacing_enabled),
+        }
 
     @app.get("/")
     def index():

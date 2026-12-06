@@ -16,7 +16,9 @@
     <label>Network <select id="trace"></select></label>
     <label>Mode
       <select id="mode">
-        <option value="sync">sync (server picks chunks)</option>
+        <option value="sync">sync (timestamp alignment, fixed quality)</option>
+        <option value="sync-group-pacing">sync + shared group pacing</option>
+        <option value="sync-abr-group">sync + ABR + shared group pacing</option>
         <option value="dash">dash (baseline)</option>
         <option value="dash-abr">dash + ABR</option>
         <option value="dash-catchup">dash + live catch-up</option>

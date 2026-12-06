@@ -148,12 +148,12 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - chunk N (covering `[N-1, N)` s) is only served once `now >= start + N` s, otherwise `404`; this is the hook for future server-side chunk selection
 - once the last chunk is available, the MPD gets `mediaPresentationDuration` and drops `minimumUpdatePeriod`, which ends the stream on the clients
 - `<UTCTiming>` points clients at `GET /time` so they sync clocks to the server (no internet time server needed on the AP)
-- **multiple bitrates**: the MPD can have several representations (e.g. `--media media/circles_30s_ladder/dash`). One is the **fixed representation** (`--fixed-rep <id>`, default the highest bitrate): what clients that don't adapt get, i.e. the sync path and dash modes without ABR (`manifest.mpd?fixed=1`). `/config` lists the `representations` and the `fixed_rep`; the mime type / codecs there are the fixed one's. File names come from the MPD's `SegmentTemplate` (`seg_NNNNN.m4s` for one representation, `seg_<rep>_NNNNN.m4s` for the ladder)
+- **multiple bitrates**: the MPD can have several representations (e.g. `--media media/circles_30s_ladder/dash`). `--fixed-rep <id>` (default the highest bitrate) is used by clients without ABR and as the initial MSE representation for fixed-quality sync. `sync-abr-group` starts at the lowest rung and adapts each viewer independently; plain `sync` and `sync-group-pacing` use the fixed representation. Dash modes without ABR also use only the fixed representation (`manifest.mpd?fixed=1`). `/config` lists the `representations` and `fixed_rep`; each representation includes its codec metadata. File names come from the MPD's `SegmentTemplate` (`seg_NNNNN.m4s` for one representation, `seg_<rep>_NNNNN.m4s` for the ladder)
 
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /start` | Start / restart the simulated livestream. |
-| `GET /config` | Stream metadata + current live edge (JSON). |
+| `GET /config` | Stream metadata + current live edge (JSON); the browser passes `?mode=` so the group-pacing fields match its sync mode. |
 | `GET /time` | Server UTC time for client clock sync. |
 | `GET /manifest.mpd` | Live MPD (`503` before `/start`); `?fixed=1`: only the fixed representation. |
 | `GET /init.m4s` | Init segment of the fixed representation (`init_<rep>.m4s` for the others). |
@@ -161,6 +161,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 | `GET /` | Client page. |
 
 **client**
+- `sync-abr-group` selects the highest representation whose nominal bitrate is at most 75% of that viewer's measured throughput; before a throughput sample it starts at the lowest rung. Switching representations appends that rung's initialization segment (and changes the MSE codec type when needed). The same synchronized chunk timestamps and group playback pacing apply at every quality
 - dash.js settings: `streaming.abr.autoSwitchBitrate.video = false` (no ABR), `streaming.liveCatchup.enabled = false` (no playback-rate catch-up)
 	- modes turn them on: `?mode=dash-abr`, `dash-catchup`, `dash-abr-catchup` (`dash` = both off); `dash-abr-adaptive` / `dash-abr-group` replace dash.js catch-up with our own controller (see [Group Delay](#group-delay-server-coordinated-dashjs-dash-abr-group))
 	- ABR picks among the MPD's representations, so it needs a multi-bitrate video (`media/circles_30s_ladder`, see [create_new_video.md](create_new_video.md)). Modes without ABR request `manifest.mpd?fixed=1`, which lists only the server's fixed representation
@@ -233,28 +234,31 @@ python server/server.py --autostart  # start the live clock on launch instead of
 | `X-Prev-Bytes` | previous chunk size |
 | `X-Start-Delay` | newest measured restart delay (ms): from "chunk in / jump issued" to frames moving again |
 
-**response headers (server → viewer)**: `X-Chunk-Number`, `X-Chunk-Start`, `X-Play-From` (exact media time to start at, possibly inside the chunk), `X-Skipped`, `X-Server-Arrival-Ts` (stamped when the request arrives, before any hold or network queue), `X-Server-Ts` (stamped right before the first byte leaves, after the hold and the netsim wait), `X-Clock-Offset`, `X-Predicted-Download`, `X-Sync-Lag`. `204` + `X-Stream-End` once everything has been sent
+**periodic playback report**: every sync client also posts `X-Playhead`, `X-Playing`, `X-Buffer`, `X-Playback-Rate`, and `X-Client-Ts` to `POST /c/{id}/sync-state` every 250 ms. This refreshes the controller's buffer estimate between chunk requests without consuming or replacing the outstanding download measurement.
+
+**response headers (server → viewer)**: `X-Chunk-Number`, `X-Chunk-Start`, `X-Play-From` (exact media time to start at, possibly inside the chunk), `X-Skipped`, `X-Representation` / `X-Bitrate` (selected quality), `X-Server-Arrival-Ts` (stamped when the request arrives, before any hold or network queue), `X-Server-Ts` (stamped right before the first byte leaves, after the hold and the netsim wait), `X-Clock-Offset`, `X-Predicted-Download`, `X-Sync-Lag`. `204` + `X-Stream-End` once everything has been sent
 
 **server math** (per viewer, server clock)
 - clock offset (NTP style, from the previous exchange): T1 = prev send, T2 = server arrival, T3 = server_ts, T4 = prev first byte; θ = ((T2 − T1) + (T3 − T4)) / 2, RTT = (T4 − T1) − (T3 − T2). The sample with the lowest RTT of the last 10 wins
 - download model: first-byte delay (T4 + θ − T3) + bytes / throughput, where throughput = bytes / (resp_end − resp_start). The server knows each chunk's exact size, so it predicts the download of the chunk it's about to send
 - playhead now = reported playhead + elapsed since `X-Client-Ts` × `X-Playback-Rate` (if running), capped at playhead + buffer
-- the shared group point is G(t) = (t − start) − D(t). D starts at the configured target delay (3 s) and grows only when a strict majority of recently reporting viewers are playing with ≤1 s buffered; then all sync clients play at 0.95×. When at least half have ≥2 s buffered, they play at 1.05× to return D toward its baseline. Recovery continues until the baseline is reached unless a low-buffer majority returns; with no recent playing reports, any extra delay is also recovered at 1.05×. Otherwise the group returns to 1×. D is capped at baseline + 5 s; reports older than 5 s do not count
-- a single low-buffer viewer cannot slow a group of two or more; fresh startup/paused reports count in the quorum but not as low-buffer viewers. A single reporting viewer may pace itself. `GET /config` exposes `group_playback_rate`, `group_target_delay_s`, and quorum counts; sync clients poll these values and apply the same playback rate
+- `sync` uses the fixed group point G(t) = (t − start) − target_delay and holds all clients at 1×. `sync-group-pacing` and `sync-abr-group` use the shared dynamic group point: D starts at the configured target delay (3 s) and grows only when a strict majority of recently reporting viewers are playing with ≤1 s buffered; then clients play at 0.95×. When at least half have ≥2 s buffered, they play at 1.05× to return D toward its baseline. Recovery continues until the baseline is reached unless a low-buffer majority returns; with no recent playing reports, any extra delay is also recovered at 1.05×. Otherwise the group returns to 1×. D is capped at baseline + 5 s; reports older than 5 s do not count
+- a single low-buffer viewer cannot slow a group of two or more; fresh startup/paused reports count in the quorum but not as low-buffer viewers. A single reporting viewer may pace itself. `sync-abr-group` selects each viewer's highest representation at or below 75% of its measured throughput (the lowest rung is used before the first measurement); different viewers can use different qualities while targeting the same media timestamp. `GET /config` exposes `group_playback_rate`, `group_target_delay_s`, and quorum counts; periodic playback reports return the current pacing state to each sync client
 - the viewer starts playing what we send at `t_play` = when the chunk arrives or its buffer runs out, whichever is later. Add the restart delay when playback will jump or restart after a stall
 - decision: if G(t_play) is within 0.1 s of the next contiguous chunk's start, send that chunk (no skip). Otherwise send the chunk containing G(t_play) with `play_from = G(t_play)`. Iterate twice, since download time depends on which chunk
 - a viewer that would be ahead has its request **held** until the group catches up. The hold happens before `X-Server-Ts`, so it doesn't pollute the download measurement
 - reset on `POST /start`
 
 **client**
-- `MediaSource` + one `SourceBuffer`; `init.m4s` once, then one `next-chunk` request in flight, sent when the buffer ahead is ≤ 1.5 s (`?ahead=` to change)
-- polls the shared group pace from `/config`; the stats show its current target delay and playback rate
+- `MediaSource` + one `SourceBuffer`; `init.m4s` once, then one `next-chunk` request in flight, sent when the buffer ahead is ≤ 1.5 s (`?ahead=` to change). On a quality change, the new representation's init segment is appended before its chunk
+- `sync` reports playback state every 250 ms but stays at 1×; `sync-group-pacing` and `sync-abr-group` follow the shared rate. The stats show current target delay and playback rate
 - a skip leaves a gap in the buffer. The client jumps to `X-Play-From` when the playhead reaches the end of what it was playing. If the chunk arrives during a stall, it jumps right away: otherwise the new data lets the decoder flush the ~3 frames Chrome holds back before a gap, which made the viewer ~0.09 s late
 - measures its restart delay after every start / jump / stall and reports it (`X-Start-Delay`); old ranges > 10 s behind are evicted
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /c/{id}/next-chunk` | Server-chosen next chunk (held until it should be sent). |
+| `GET /c/{id}/next-chunk?mode=...` | Server-chosen next chunk and (in `sync-abr-group`) per-viewer representation (held until it should be sent). |
+| `POST /c/{id}/sync-state?mode=...` | Frequent playback/buffer report and the pacing state for the selected mode. |
 | `GET /clients` | Per-viewer state: position, buffer, lag, offset, RTT, throughput, restart delay, skips (`?history=true` for per-chunk decisions with predicted vs measured download). |
 
 **how to test it yourself**: [testing_sync.md](testing_sync.md)

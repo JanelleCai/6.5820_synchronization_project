@@ -8,9 +8,13 @@
 
 const REQUEST_AHEAD_S = Number(params.get("ahead") || 1.5);
 const EVICT_BEHIND_S = 10;
+const GROUP_PACING = MODE !== "sync";
+const ABR = MODE === "sync-abr-group";
 
 let mediaSource = null;
 let sourceBuffer = null;
+let currentRepresentation = null;
+let currentCodec = null;
 let abort = null;
 let cfg = null;
 let stalls = 0;
@@ -51,8 +55,19 @@ const playbackFields = () => ({
 
 async function followGroupPacing(id) {
   while (id === joinId && !ended) {
-    const res = await fetch("/config", { cache: "no-store" });
-    if (!res.ok) throw new Error(`sync pacing: ${res.status}`);
+    const sentAt = nowMs();
+    const res = await fetch(`/c/${clientId}/sync-state?mode=${encodeURIComponent(MODE)}`, {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        "X-Playhead": video.currentTime.toFixed(4),
+        "X-Playing": started && !ended && !video.paused ? "1" : "0",
+        "X-Buffer": bufferAhead().toFixed(4),
+        "X-Playback-Rate": video.playbackRate.toFixed(3),
+        "X-Client-Ts": sentAt.toFixed(3),
+      },
+    });
+    if (!res.ok) throw new Error(`sync playback report: ${res.status}`);
     const latest = await res.json();
     if (id !== joinId) return;
     if (latest.started_at === joinedStartedAt) {
@@ -60,7 +75,10 @@ async function followGroupPacing(id) {
       if (!Number.isFinite(rate) || rate < 0.1 || rate > 2.0) {
         throw new Error(`invalid group playback rate: ${latest.group_playback_rate}`);
       }
-      cfg = latest;
+      cfg.group_playback_rate = rate;
+      cfg.group_target_delay_s = Number(latest.group_target_delay_s);
+      cfg.group_low_buffer_viewers = latest.group_low_buffer_viewers;
+      cfg.group_reporting_viewers = latest.group_reporting_viewers;
       video.playbackRate = rate;
     }
     await sleep(250);
@@ -73,6 +91,37 @@ function appendChunk(data) {
     sourceBuffer.addEventListener("error", reject, { once: true });
     sourceBuffer.appendBuffer(data);
   });
+}
+
+async function prepareRepresentation(representation, signal) {
+  if (representation === currentRepresentation) return;
+  const info = cfg.representations.find((item) => item.id === representation);
+  if (!info) throw new Error(`unknown representation: ${representation}`);
+  const mimeType = info.mime_type || cfg.mime_type;
+  const codec = info.codecs || cfg.codecs;
+  if (codec !== currentCodec) {
+    if (typeof sourceBuffer.changeType !== "function") {
+      throw new Error(`browser cannot switch codec from ${currentCodec} to ${codec}`);
+    }
+    sourceBuffer.changeType(`${mimeType}; codecs="${codec}"`);
+  }
+  const response = await fetch(`/c/${clientId}/init_${encodeURIComponent(representation)}.m4s`, {
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) throw new Error(`representation init ${representation}: ${response.status}`);
+  await appendChunk(await response.arrayBuffer());
+  currentRepresentation = representation;
+  currentCodec = codec;
+}
+
+function startupRepresentation() {
+  const fixed = cfg.representations.find((item) => item.id === cfg.fixed_rep);
+  if (!fixed) throw new Error(`fixed representation not found: ${cfg.fixed_rep}`);
+  return ABR
+    ? cfg.representations.reduce((lowest, item) =>
+      item.bandwidth < lowest.bandwidth ? item : lowest)
+    : fixed;
 }
 
 function teardown() {
@@ -91,6 +140,7 @@ async function join() {
   flushLog(); // send the previous run's remaining events before switching runs
   teardown();
   stalls = 0; skippedTotal = 0; ended = false; started = false; jumps = []; prev = null; seq = 0;
+  currentRepresentation = null; currentCodec = null;
   restart = null; startDelayMs = null;
   joinedStartedAt = null;
   $("status").textContent = "joining...";
@@ -101,9 +151,15 @@ async function join() {
     if (id !== joinId) return;
     if (cfg.started) {
       joinedStartedAt = cfg.started_at;
+      const initialRep = startupRepresentation();
+      currentRepresentation = initialRep.id;
+      currentCodec = initialRep.codecs || cfg.codecs;
       video.playbackRate = Number(cfg.group_playback_rate) || 1;
       playState = "starting";
-      logEvent("join", { mode: MODE, trace: $("trace").value, ua: navigator.userAgent });
+      logEvent("join", {
+        mode: MODE, trace: $("trace").value, ua: navigator.userAgent,
+        abr: ABR, group_pacing: GROUP_PACING,
+      });
       break;
     }
     $("status").textContent = "stream not started";
@@ -121,8 +177,17 @@ async function join() {
   video.src = URL.createObjectURL(mediaSource);
   await new Promise((r) => mediaSource.addEventListener("sourceopen", r, { once: true }));
   if (id !== joinId) return;
-  sourceBuffer = mediaSource.addSourceBuffer(`${cfg.mime_type}; codecs="${cfg.codecs}"`);
-  await appendChunk(await (await fetch(`/c/${clientId}/init.m4s`, { signal })).arrayBuffer());
+  const initialRep = cfg.representations.find((item) => item.id === currentRepresentation);
+  if (!initialRep) throw new Error(`unknown initial representation: ${currentRepresentation}`);
+  sourceBuffer = mediaSource.addSourceBuffer(
+    `${initialRep.mime_type || cfg.mime_type}; codecs="${currentCodec}"`,
+  );
+  const initUrl = currentRepresentation === cfg.fixed_rep
+    ? `/c/${clientId}/init.m4s`
+    : `/c/${clientId}/init_${encodeURIComponent(currentRepresentation)}.m4s`;
+  const initResponse = await fetch(initUrl, { signal, cache: "no-store" });
+  if (!initResponse.ok) throw new Error(`initial representation init: ${initResponse.status}`);
+  await appendChunk(await initResponse.arrayBuffer());
   $("status").textContent = "waiting for server...";
 
   try {
@@ -138,7 +203,7 @@ async function fetchLoop(id, signal) {
     if (id !== joinId) return;
 
     const s = ++seq;
-    const url = `${location.origin}/c/${clientId}/next-chunk?seq=${s}`;
+    const url = `${location.origin}/c/${clientId}/next-chunk?seq=${s}&mode=${encodeURIComponent(MODE)}`;
     const sentAt = nowMs();
     const headers = {
       "X-Seq": String(s),
@@ -169,7 +234,11 @@ async function fetchLoop(id, signal) {
       return;
     }
     if (!res.ok) { $("status").textContent = `server: ${res.status}`; await sleep(500); continue; }
-    const data = await res.arrayBuffer();
+    const representation = res.headers.get("X-Representation") || cfg.fixed_rep;
+    const [data] = await Promise.all([
+      res.arrayBuffer(),
+      prepareRepresentation(representation, signal),
+    ]);
     const bodyAt = nowMs();
 
     // Resource Timing gives the network timestamps, not when our JS got around to running.
@@ -204,8 +273,9 @@ async function fetchLoop(id, signal) {
     logEvent("chunk", {
       chunk,
       bytes: data.byteLength,
-      // The sync path always sends the server's fixed representation (nominal bitrate, bps).
-      bitrate: cfg.representations.find((r) => r.id === cfg.fixed_rep)?.bandwidth ?? null,
+      representation,
+      bitrate: Number(res.headers.get("X-Bitrate")) ||
+        cfg.representations.find((r) => r.id === representation)?.bandwidth || null,
       t_request: serverTime(prev.clientTs),
       t_first_byte: serverTime(prev.respStart),
       t_done: serverTime(prev.respEnd),

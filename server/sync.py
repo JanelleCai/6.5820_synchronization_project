@@ -43,6 +43,7 @@ GROUP_REPORT_TIMEOUT_S = 5.0
 GROUP_SLOW_RATE = 0.95
 GROUP_RECOVERY_RATE = 1.05
 GROUP_MAX_EXTRA_DELAY_S = 5.0
+ABR_BANDWIDTH_SAFETY = 0.75
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,9 @@ class StreamClock:
     num_segments: int
     target_delay: float       # group point = live edge - target_delay
     sizes: tuple[int, ...]    # bytes of each chunk, index 0 = start_number
+    representation_sizes: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    representation_bandwidths: Mapping[str, int] = field(default_factory=dict)
+    fixed_representation: str | None = None
 
     @property
     def total_duration(self) -> float:
@@ -80,8 +84,9 @@ class StreamClock:
     def chunk_start(self, number: int) -> float:
         return (number - self.start_number) * self.seg_duration
 
-    def chunk_size(self, number: int) -> int:
-        return self.sizes[number - self.start_number]
+    def chunk_size(self, number: int, representation: str | None = None) -> int:
+        sizes = self.representation_sizes.get(representation, self.sizes)
+        return sizes[number - self.start_number]
 
     def available_at(self, number: int) -> float:
         return self.start_ts + (number - self.start_number + 1) * self.seg_duration
@@ -212,6 +217,7 @@ class Decision:
     predicted_download: float = 0.0
     predicted_arrival: float = 0.0
     lag: float = 0.0           # group point - viewer playhead, now (positive = behind)
+    representation: str | None = None
 
 
 @dataclass
@@ -331,9 +337,36 @@ class SyncController:
     def time_of_group_point(self, media_t: float, now: float, clock: StreamClock) -> float:
         return self.pacer.time_of_group_point(media_t, now, clock)
 
-    def pacing_state(self, now: float, clock: StreamClock | None) -> dict:
+    @staticmethod
+    def _select_representation(
+        st: ClientState, clock: StreamClock, abr_enabled: bool
+    ) -> str | None:
+        if not clock.representation_bandwidths:
+            return None
+        if not abr_enabled:
+            return clock.fixed_representation
+        representations = sorted(
+            clock.representation_bandwidths.items(), key=lambda item: item[1]
+        )
+        if st.throughput is None:
+            return representations[0][0]
+        budget_bps = st.throughput * 8 * ABR_BANDWIDTH_SAFETY
+        eligible = [item for item in representations if item[1] <= budget_bps]
+        return (eligible[-1] if eligible else representations[0])[0]
+
+    def pacing_state(
+        self, now: float, clock: StreamClock | None, pacing_enabled: bool = True
+    ) -> dict:
         if clock is None:
             return {"group_playback_rate": 1.0, "group_target_delay_s": None}
+        if not pacing_enabled:
+            return {
+                "group_playback_rate": 1.0,
+                "group_target_delay_s": round(clock.target_delay, 3),
+                "group_reporting_viewers": 0,
+                "group_playing_viewers": 0,
+                "group_low_buffer_viewers": 0,
+            }
         buffers, reporting = self._update_pacing(now, clock)
         delay = self.pacer.delay if self.pacer.delay is not None else clock.target_delay
         return {
@@ -378,15 +411,42 @@ class SyncController:
         st.report_server_ts = st.to_server(report.client_ts)
         return st
 
+    def on_playback_report(self, client: str, report: Report, arrival: float) -> ClientState:
+        """Refresh playback state without consuming the in-flight download measurement."""
+        st = self.clients.setdefault(client, ClientState())
+        if st.theta is None:
+            st.theta = arrival - report.client_ts
+        st.report = report
+        st.report_server_ts = st.to_server(report.client_ts)
+        return st
+
     # --- decision ------------------------------------------------------------
 
-    def choose(self, client: str, now: float, clock: StreamClock) -> Decision:
+    def choose(
+        self,
+        client: str,
+        now: float,
+        clock: StreamClock,
+        pacing_enabled: bool = True,
+        abr_enabled: bool = True,
+    ) -> Decision:
         """Which chunk to send, from where to play it, and how long to hold it."""
-        self._update_pacing(now, clock)
+        if pacing_enabled:
+            self._update_pacing(now, clock)
+
+        def group_point(t: float) -> float:
+            return self.group_point(t, clock) if pacing_enabled else clock.group_point(t)
+
+        def time_of_group_point(media_t: float) -> float:
+            return (
+                self.time_of_group_point(media_t, now, clock)
+                if pacing_enabled else clock.time_of_group_point(media_t)
+            )
+
         st = self.clients[client]
         r = st.report
         p_now = st.playhead_at(now)
-        lag = self.group_point(now, clock) - p_now
+        lag = group_point(now) - p_now
         nxt = None if st.last_chunk is None else st.last_chunk + 1
         if nxt is not None and nxt > clock.last_number:
             return Decision(chunk=None, lag=lag)
@@ -405,7 +465,8 @@ class SyncController:
 
         def play_start(chunk: int, restart: bool) -> tuple[float, float, float]:
             """(t_play, download, arrival) if `chunk` is sent now. `restart`: playback will jump."""
-            dl = st.predict_download(clock.chunk_size(chunk))
+            representation = self._select_representation(st, clock, abr_enabled)
+            dl = st.predict_download(clock.chunk_size(chunk, representation))
             arrive = now + queue + dl
             if buffer_ends is None:            # not playing: starts once the chunk is in
                 return arrive + sd, dl, arrive
@@ -417,46 +478,49 @@ class SyncController:
         skip = True
         if nxt is not None:
             t_play, _, _ = play_start(nxt, restart=False)
-            if self.group_point(t_play, clock) < clock.chunk_start(nxt) + MIN_SKIP_S:
+            if group_point(t_play) < clock.chunk_start(nxt) + MIN_SKIP_S:
                 chunk, play_from, skip = nxt, clock.chunk_start(nxt), False  # on time or ahead
         if skip:
             # The chunk depends on the download time and the download time on its size: iterate.
-            chunk = nxt if nxt is not None else clock.chunk_at(self.group_point(now, clock))
+            chunk = nxt if nxt is not None else clock.chunk_at(group_point(now))
             for _ in range(3):
                 t_play, _, _ = play_start(chunk, restart=True)
-                target = min(self.group_point(t_play, clock), clock.total_duration - 0.05)
+                target = min(group_point(t_play), clock.total_duration - 0.05)
                 new_chunk = max(clock.chunk_at(target), nxt or clock.start_number)
                 play_from = max(target, clock.chunk_start(new_chunk))
                 if new_chunk == chunk:
                     break
                 chunk = new_chunk
         t_play, dl, arrive = play_start(chunk, restart=skip)
+        representation = self._select_representation(st, clock, abr_enabled)
 
         # Hold the response if the chunk isn't live yet, or if sending now would put the
         # viewer ahead of the group (it would start playing play_from before the group gets there).
         # A held chunk arrives after the buffer has run out, so the viewer restarts: add sd.
         wait_until = clock.available_at(chunk)
-        if self.group_point(t_play, clock) < play_from - AHEAD_EPS_S:
+        if group_point(t_play) < play_from - AHEAD_EPS_S:
             wait_until = max(
                 wait_until,
-                self.time_of_group_point(play_from, now, clock) - queue - dl - sd,
+                time_of_group_point(play_from) - queue - dl - sd,
             )
 
         skipped = play_from - clock.chunk_start(nxt) if nxt is not None else 0.0
         return Decision(
             chunk=chunk, play_from=play_from, skipped=max(skipped, 0.0),
             wait_until=wait_until, predicted_download=dl, predicted_arrival=arrive, lag=lag,
+            representation=representation,
         )
 
     def commit(self, client: str, seq: int, d: Decision, arrival: float, released: float,
-               server_ts: float, n_bytes: int, clock: StreamClock) -> None:
+               server_ts: float, n_bytes: int, clock: StreamClock,
+               pacing_enabled: bool = True) -> None:
         """Record what was actually sent (call once the response is released)."""
         st = self.clients[client]
         st.last_chunk = d.chunk
         if d.skipped > 0:
             st.skips += 1
             st.skipped_total += d.skipped
-        state = self.pacing_state(server_ts, clock)
+        state = self.pacing_state(server_ts, clock, pacing_enabled)
         record = {
             "seq": seq,
             "t": round(server_ts - clock.start_ts, 3),
@@ -469,6 +533,9 @@ class SyncController:
             "group_playback_rate": state["group_playback_rate"],
             "group_target_delay_s": state["group_target_delay_s"],
         }
+        if d.representation is not None:
+            record["representation"] = d.representation
+            record["bitrate"] = clock.representation_bandwidths[d.representation]
         st.history.append(record)
         st.sent[seq] = Sent(d.chunk, arrival, released, server_ts, n_bytes, d.predicted_download, record)
 

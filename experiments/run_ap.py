@@ -6,6 +6,7 @@ opened manually on the other devices; every device must be given a unique client
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 import time
@@ -65,6 +66,12 @@ def parse_args():
     parser.add_argument("--server-ip", help="server computer's AP-facing IPv4 address")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument(
+        "--capacity-duration-s",
+        type=float,
+        default=8,
+        help="seconds per active AP capacity probe (capacity-enabled profiles only)",
+    )
+    parser.add_argument(
         "--list-only",
         action="store_true",
         help="print the run matrix and URLs without starting the server",
@@ -77,6 +84,8 @@ def parse_args():
         parser.error("--clients values must be unique")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    if not 2 <= args.capacity_duration_s <= 30:
+        parser.error("--capacity-duration-s must be between 2 and 30")
     if not args.list_only and not args.server_ip:
         parser.error("--server-ip is required unless --list-only is used")
     return args
@@ -92,6 +101,11 @@ def client_url(server_ip, port, mode, client_id):
 def print_plan(args, profile):
     print(f"Experiment: {args.experiment}")
     print(f"Media:      {profile['media']}")
+    if profile.get("measure_capacity"):
+        print(
+            "Capacity:   isolated and concurrent active probes "
+            f"({args.capacity_duration_s:g} s per phase)"
+        )
     if profile["fixed_rep"]:
         print(f"Fixed rep:  {profile['fixed_rep']} (ABR modes use the full ladder)")
     print(f"Clients:    {', '.join(args.clients)}")
@@ -180,6 +194,74 @@ def read_joined_clients(event_file):
                 "The stream was started again during this run. Start it only once."
             )
     return joined
+
+
+def summarize_video_goodput(event_file, client_ids):
+    transfers = []
+    per_client = {
+        client: {"chunks": 0, "bytes": 0, "transfer_s": 0.0}
+        for client in client_ids
+    }
+    try:
+        lines = event_file.read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, PermissionError):
+        lines = []
+
+    for line in lines:
+        try:
+            event = json.loads(line)
+            if not isinstance(event, dict) or event.get("type") != "chunk":
+                continue
+            client = event.get("client")
+            if not isinstance(client, str) or client not in per_client:
+                continue
+            start = float(event["t_first_byte"])
+            end = float(event["t_done"])
+            size = int(event["bytes"])
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if size <= 0 or not math.isfinite(start) or not math.isfinite(end) or end <= start:
+            continue
+        duration = end - start
+        record = per_client[client]
+        record["chunks"] += 1
+        record["bytes"] += size
+        record["transfer_s"] += duration
+        transfers.append((start, end, size * 8 / duration))
+
+    for record in per_client.values():
+        record["observed_goodput_mbps"] = (
+            round(record["bytes"] * 8 / record["transfer_s"] / 1e6, 3)
+            if record["transfer_s"]
+            else None
+        )
+        record["transfer_s"] = round(record["transfer_s"], 3)
+
+    boundaries = sorted({point for start, end, _ in transfers for point in (start, end)})
+    active_bits = 0.0
+    active_s = 0.0
+    for start, end in zip(boundaries, boundaries[1:]):
+        duration = end - start
+        concurrent_rates = [
+            rate for transfer_start, transfer_end, rate in transfers
+            if transfer_start < end and transfer_end > start
+        ]
+        if concurrent_rates:
+            active_bits += sum(concurrent_rates) * duration
+            active_s += duration
+
+    return {
+        "measurement": (
+            "Observed video chunk-transfer goodput, not saturated AP capacity. "
+            "Aggregate goodput is averaged over intervals with at least one active "
+            "chunk transfer."
+        ),
+        "per_client": per_client,
+        "aggregate_active_transfer_goodput_mbps": (
+            round(active_bits / active_s / 1e6, 3) if active_s else None
+        ),
+        "aggregate_active_transfer_s": round(active_s, 3),
+    }
 
 
 def wait_for_clients_to_join(event_file, client_ids, process, timeout=25):
@@ -286,6 +368,20 @@ def run_experiment(args, profile):
             print("Keep this terminal open. Server output is saved to", server_log)
             print("Start each stream from exactly one client page; the script detects the start.")
 
+            if profile.get("measure_capacity"):
+                if __package__:
+                    from .ap_capacity import run_capacity_probe
+                else:
+                    from ap_capacity import run_capacity_probe
+
+                run_capacity_probe(
+                    args,
+                    base_url,
+                    results_dir,
+                    process,
+                    args.capacity_duration_s,
+                )
+
             for index, run in enumerate(profile["runs"], 1):
                 print(
                     f"\n========== Run {index}/{len(profile['runs'])}: "
@@ -350,6 +446,18 @@ def run_experiment(args, profile):
                         "WARNING: clients without an ended/leave event: "
                         + ", ".join(unfinished)
                     )
+
+                metadata["video_goodput"] = summarize_video_goodput(
+                    event_file, args.clients
+                )
+                (run_dir / "ap_run.json").write_text(
+                    json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+                )
+                print(
+                    "Observed video goodput (not AP capacity): "
+                    f"{metadata['video_goodput']['aggregate_active_transfer_goodput_mbps']} "
+                    "Mbps aggregate during active transfers"
+                )
 
                 if wait_for_summary(run_dir):
                     print(f"Run results: {run_dir}")

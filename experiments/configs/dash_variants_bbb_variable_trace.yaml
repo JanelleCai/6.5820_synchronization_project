@@ -1,0 +1,40 @@
+# Compare DASH ABR + catch-up with timestamp sync, shared sync pacing, and sync with per-viewer ABR.
+# Every viewer in a run uses the same mode.
+# Run: python experiments/run.py experiments/configs/dash_variants.yaml
+#
+# Uses the Big Buck Bunny ladder: same 5 bitrates as circles, capped VBR (documentation/create_new_video.md).
+# Dash modes without ABR and sync/sync-group-pacing use the fixed representation;
+# sync-abr-group adapts per viewer across the ladder.
+name: dash_variants_bbb_variable_trace
+description: dash-abr-catchup and sync variants on bitrate ladder, 3 fast + 1 slow viewer (Big Buck Bunny, capped VBR)
+
+sweep:
+  mode: [dash-abr-catchup, sync, sync-group-pacing, sync-abr-group]
+
+server:
+  media: media/bbb_30s_ladder/dash
+  # fixed_rep: "4"  # used by sync/sync-group-pacing and dash modes without ABR (default: highest)
+  rtt_ms: 20
+  port: 8100
+  grace_s: 30
+
+browser:
+  channel: chrome
+  headless: true
+  clients_per_browser: 10
+
+defaults:
+  mode: ${mode}
+  join_at_s: 0
+  params: {} # e.g. {max_drift: 5} lets the catch-up modes seek to the live point
+
+clients:
+  - group: fast
+    count: 3
+    trace: oboe329_1.6mbps
+  - group: slow
+    count: 1
+    trace: oboe265_1.0mbps
+
+analysis:
+  epsilon_s: 0.1

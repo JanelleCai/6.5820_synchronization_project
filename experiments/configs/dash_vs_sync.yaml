@@ -1,33 +1,34 @@
-# Baseline dash.js vs the synchronized client: fast viewers plus a slow viewer that can't
-# sustain the video bitrate (~0.85 Mbps). Everyone joins when the stream starts.
+# Compare dash-abr-catchup against timestamp sync, shared sync pacing, and sync with ABR.
+# Everyone joins when the stream starts. This media has one representation, so sync ABR cannot switch.
 # Run: python experiments/run.py experiments/configs/dash_vs_sync.yaml
 name: dash_vs_sync
-description: 3 fast + 1 slow viewer, baseline vs sync
+description: 3 fast + 1 slow viewer, DASH catch-up vs sync
 
-# One run per combination. The first key varies fastest, so runs interleave
-# (dash, sync, dash, sync, ...) and slow drift on the machine doesn't favor one mode.
+# One run per combination. The first key varies fastest, interleaving modes so slow drift
+# on the machine doesn't favor one mode.
 # Values are referenced below as ${key}. `repeat` is only a label: it repeats each mode twice.
 sweep:
-  mode: [dash, sync]
+  mode: [dash-abr-catchup, sync]
   repeat: [1, 2]
 
 server:
   media: media/circles_30s/dash
   rtt_ms: 20
-  port: 8100        # not 8000, so a dev server can keep running
-  grace_s: 30       # after the stream ends, max wait for clients to finish (a slow dash
-                    # client plays out ~15 s after the stream ends)
+  port: 8100 # not 8000, so a dev server can keep running
+  grace_s:
+    30 # after the stream ends, max wait for clients to finish (a slow dash
+    # client plays out ~15 s after the stream ends)
 
 browser:
-  channel: chrome   # installed Google Chrome; Playwright's bundled Chromium has no H.264
-  headless: true    # --headed overrides
+  channel: chrome # installed Google Chrome; Playwright's bundled Chromium has no H.264
+  headless: true # --headed overrides
   clients_per_browser: 10
 
 # Defaults for every group; a group can override any of them.
 defaults:
   mode: ${mode}
-  join_at_s: 0      # seconds after POST /start that Join is clicked
-  params: {}        # extra URL query params, e.g. {ahead: 1.0} (sync client request threshold)
+  join_at_s: 0 # seconds after POST /start that Join is clicked
+  params: {} # extra URL query params, e.g. {ahead: 1.0} (sync client request threshold)
 
 # Every client in a group uses the group's trace (traces/<name>.mahi, or none = unshaped).
 # Client ids are <group>-<n>.
@@ -40,5 +41,5 @@ clients:
     trace: flat_0.6mbps
 
 analysis:
-  epsilon_s: 0.1    # sync tolerance for S
+  epsilon_s: 0.1 # sync tolerance for S
   # from_s / to_s: averaging window (s since stream start); default the whole run

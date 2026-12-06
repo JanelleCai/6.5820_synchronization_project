@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AP Capacity Probe</title>
+</head>
+<body>
+  <h1>AP capacity probe</h1>
+  <p>Client: <strong id="client"></strong></p>
+  <p id="status">Connecting to the experiment server...</p>
+  <p id="result"></p>
+  <script>
+    const client = new URLSearchParams(location.search).get("client");
+    const status = document.getElementById("status");
+    const result = document.getElementById("result");
+    document.getElementById("client").textContent = client || "missing client ID";
+    let checking = false;
+    let running = false;
+    let currentPhase = null;
+    let readyPhase = null;
+    let scheduledPhase = null;
+    let startAt = null;
+    const completed = new Set();
+
+    async function json(url, options) {
+      const response = await fetch(url, { cache: "no-store", ...options });
+      if (!response.ok) throw new Error(`server returned ${response.status}`);
+      return response.json();
+    }
+
+    async function runProbe(state) {
+      running = true;
+      try {
+        const controller = new AbortController();
+        const started = performance.now();
+        let receivedBytes = 0;
+        const timeout = setTimeout(() => controller.abort(), state.duration_s * 1000);
+        status.textContent = `Measuring ${state.phase}...`;
+        try {
+          while (true) {
+            const response = await fetch(
+              `/capacity-probe/data?phase_id=${encodeURIComponent(state.phase_id)}&client=${encodeURIComponent(client)}`,
+              { cache: "no-store", signal: controller.signal },
+            );
+            if (!response.ok) throw new Error(`probe data returned ${response.status}`);
+            const reader = response.body.getReader();
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              receivedBytes += value.byteLength;
+            }
+          }
+        } catch (error) {
+          if (error.name !== "AbortError") throw error;
+        } finally {
+          clearTimeout(timeout);
+        }
+        const duration = (performance.now() - started) / 1000;
+        const measurement = {
+          phase_id: state.phase_id,
+          client,
+          received_bytes: receivedBytes,
+          duration_s: duration,
+        };
+        await json("/capacity-probe/result", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(measurement),
+        });
+        completed.add(state.phase_id);
+        result.textContent =
+          `${(receivedBytes * 8 / duration / 1e6).toFixed(2)} Mbps observed`;
+        status.textContent = `${state.phase} complete; waiting for the next phase.`;
+      } finally {
+        running = false;
+      }
+    }
+
+    async function poll() {
+      if (!client || checking || running) return;
+      checking = true;
+      try {
+        const state = await json(`/capacity-probe/state?client=${encodeURIComponent(client)}`);
+        if (!state.phase_id) {
+          status.textContent = "Ready; waiting for the coordinator to begin a probe.";
+          return;
+        }
+        if (state.phase_id !== currentPhase) {
+          currentPhase = state.phase_id;
+          readyPhase = null;
+          scheduledPhase = null;
+          startAt = null;
+          result.textContent = "";
+        }
+        if (!state.included) {
+          status.textContent = `Waiting during ${state.phase}.`;
+          return;
+        }
+        if (completed.has(state.phase_id)) {
+          status.textContent = `${state.phase} complete; waiting for the next phase.`;
+          return;
+        }
+        if (readyPhase !== state.phase_id) {
+          await json("/capacity-probe/ready", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ phase_id: state.phase_id, client }),
+          });
+          readyPhase = state.phase_id;
+        }
+        if (state.start_at === null) {
+          status.textContent = `Ready for ${state.phase}; waiting for the coordinated start.`;
+          return;
+        }
+        if (scheduledPhase !== state.phase_id) {
+          startAt = performance.now() + state.start_in_s * 1000;
+          scheduledPhase = state.phase_id;
+        }
+        if (performance.now() < startAt) {
+          status.textContent = `Starting ${state.phase} shortly...`;
+          return;
+        }
+        await runProbe(state);
+      } catch (error) {
+        status.textContent = `Probe error: ${error.message}`;
+      } finally {
+        checking = false;
+      }
+    }
+
+    if (client) {
+      poll();
+      setInterval(poll, 250);
+    }
+  </script>
+</body>
+</html>

@@ -1,18 +1,20 @@
-# dash.js variants (baseline, ABR, live catch-up, ABR + catch-up) and the sync client. Fast viewers plus a slow
-# viewer on 0.6 Mbps; every viewer in a run uses the same mode.
+# Compare DASH ABR + catch-up with timestamp sync, shared sync pacing, and sync with per-viewer ABR.
+# Fast viewers plus a slow viewer on 0.6 Mbps; every viewer in a run uses the same mode.
 # Run: python experiments/run.py experiments/configs/dash_variants.yaml
 #
 # Uses the 5-bitrate ladder (145 kbps 234p ... 3 Mbps 720p; documentation/create_new_video.md).
-# Modes without ABR (and sync) get only the server's fixed representation (default: the highest, 3 Mbps).
+# Dash modes without ABR and sync/sync-group-pacing use the fixed representation;
+# sync-abr-group adapts per viewer across the ladder.
 name: dash_variants
-description: dash / dash-abr / dash-catchup / dash-abr-catchup / sync on the bitrate ladder, 3 fast + 1 slow viewer
+description: dash-abr-catchup, dash-abr-group, and sync variants on bitrate ladder, 3 fast + 1 slow viewer
 
 sweep:
-  mode: [dash, dash-abr, dash-catchup, dash-abr-catchup, sync]
+  mode:
+    [dash-abr-catchup, dash-abr-group, sync, sync-group-pacing, sync-abr-group]
 
 server:
   media: media/circles_30s_ladder/dash
-  # fixed_rep: "4"  # representation for modes without ABR (default: highest bitrate)
+  # fixed_rep: "4"  # used by sync/sync-group-pacing and dash modes without ABR (default: highest)
   rtt_ms: 20
   port: 8100
   grace_s: 30
@@ -25,7 +27,7 @@ browser:
 defaults:
   mode: ${mode}
   join_at_s: 0
-  params: {}        # e.g. {max_drift: 5} lets the catch-up modes seek to the live point
+  params: {} # e.g. {max_drift: 5} lets the catch-up modes seek to the live point
 
 clients:
   - group: fast
@@ -37,4 +39,4 @@ clients:
 
 analysis:
   epsilon_s: 0.1
-  compare_group: slow   # compare.png: live delay / rebuffering / skipped panels show only this group
+  compare_group: slow # compare.png: live delay / rebuffering / skipped panels show only this group

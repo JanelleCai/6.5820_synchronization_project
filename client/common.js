@@ -2,10 +2,8 @@
 // The mode script (player.js = dash.js, sync_player.js = server-synchronized MSE client)
 // defines `join()`, which the buttons and the restart watcher below call.
 //
-// Modes (?mode=): sync (default); dash (baseline: no ABR, no live catch-up); dash-abr,
-// dash-catchup, dash-abr-catchup (dash.js with those features on, see player.js);
-// dash-abr-adaptive, dash-abr-group (dash.js ABR + our latency controller, per viewer or
-// coordinated by the server, see player.js).
+// Modes (?mode=): sync (timestamp alignment only), sync-group-pacing, sync-abr-group
+// (adds per-viewer ABR); dash.js modes are implemented in player.js.
 //
 // Each client has an id (?client=, random per page load if absent) and requests content under
 // /c/{id}/, so the server can pace it by the network trace selected for this client (?trace=).
@@ -14,7 +12,10 @@ const params = new URLSearchParams(location.search);
 // A generated id is never written to the URL: copying / duplicating the tab would otherwise
 // give two tabs the same id, and they'd share one trace on the server.
 const clientId = params.get("client") || `c-${Math.random().toString(36).slice(2, 6)}`;
-const MODES = ["sync", "dash", "dash-abr", "dash-catchup", "dash-abr-catchup", "dash-abr-adaptive", "dash-abr-group"];
+const MODES = [
+  "sync", "sync-group-pacing", "sync-abr-group",
+  "dash", "dash-abr", "dash-catchup", "dash-abr-catchup", "dash-abr-adaptive", "dash-abr-group",
+];
 const MODE = MODES.includes(params.get("mode")) ? params.get("mode") : "sync";
 const IS_DASH = MODE.startsWith("dash");
 
@@ -23,7 +24,9 @@ const $ = (id) => document.getElementById(id);
 let joinedStartedAt = null; // server start time of the stream we're playing
 let joinId = 0;             // bumps on each join, so an older pending join gives up
 
-const getConfig = async () => (await fetch("/config", { cache: "no-store" })).json();
+const getConfig = async () => (
+  await fetch(`/config?mode=${encodeURIComponent(MODE)}`, { cache: "no-store" })
+).json();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- experiment event log -----------------------------------------------------
