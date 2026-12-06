@@ -1,0 +1,38 @@
+# Where per-viewer ABR (with / without live catch-up) fails to keep viewers in sync.
+# 3 viewers on a good link + 1 "impaired" viewer whose link misbehaves in a specific way
+# (traces from scripts/make_traces.py, see documentation/traces.md).
+# Run: python experiments/run.py experiments/configs/peruser_failures.yaml
+name: peruser_failures
+description: dash-abr vs dash-abr-catchup, 3 fast + 1 impaired viewer, impaired link swept
+
+sweep:
+  mode: [dash-abr, dash-abr-catchup]
+  impaired: [outage3s_every15s_3mbps, square_2mbps_0.25mbps_10s, step_2mbps_to_0.3mbps_at20s, flat_0.1mbps]
+
+server:
+  media: media/circles_60s_ladder/dash   # 60 s, 5 rungs 145 kbps - 3 Mbps
+  rtt_ms: 20
+  port: 8100
+  grace_s: 45       # a viewer below the lowest rung finishes well after the stream ends
+
+browser:
+  channel: chrome
+  headless: true
+  clients_per_browser: 10
+
+defaults:
+  mode: ${mode}
+  join_at_s: 0
+  params: {}
+
+clients:
+  - group: fast
+    count: 3
+    trace: flat_12mbps
+  - group: impaired
+    count: 1
+    trace: ${impaired}
+
+analysis:
+  epsilon_s: 0.1
+  compare_group: impaired

@@ -13,6 +13,7 @@ python experiments/run.py <config> --only mode=sync,repeat=1 --headed  # one run
 Examples:
 - [experiments/configs/dash_vs_sync.yaml](../experiments/configs/dash_vs_sync.yaml): baseline dash.js vs the sync client
 - [experiments/configs/dash_variants.yaml](../experiments/configs/dash_variants.yaml): `sweep: {mode: [dash, dash-abr, dash-catchup, dash-abr-catchup]}` on the bitrate ladder (`server.media: media/circles_30s_ladder/dash`)
+- [experiments/configs/group_vs_peruser.yaml](../experiments/configs/group_vs_peruser.yaml): per-viewer ABR (± catch-up, adaptive delay) vs the server's group delay, with the impaired viewer's link swept (`impaired: [...]` used as `trace: ${impaired}`); [venue_mix.yaml](../experiments/configs/venue_mix.yaml), [oboe_mix.yaml](../experiments/configs/oboe_mix.yaml) and [static_delay.yaml](../experiments/configs/static_delay.yaml) go with it ([final_results/peruser_vs_group.md](../final_results/peruser_vs_group.md))
 
 | Key | Meaning |
 | --- | --- |
@@ -32,7 +33,7 @@ Client group:
 | `group` | name; clients are `<group>-1`, `<group>-2`, ... (unique) |
 | `count` | number of clients |
 | `trace` | **one** trace for the whole group (`traces/<name>.mahi`, or `none`). A list is rejected: use one group per trace |
-| `mode` | `sync`, `dash`, `dash-abr`, `dash-catchup` or `dash-abr-catchup` (usually `${mode}` from `defaults`) |
+| `mode` | `sync`, `dash`, `dash-abr`, `dash-catchup`, `dash-abr-catchup`, `dash-abr-adaptive` or `dash-abr-group` (usually `${mode}` from `defaults`) |
 | `join_at_s` | seconds after `POST /start` that Join is clicked (default 0: everyone joins at the start) |
 | `params` | extra URL query parameters: sync client `ahead` (request threshold, s); dash-catchup modes `max_drift` (s); see [server_client.md](server_client.md) |
 
