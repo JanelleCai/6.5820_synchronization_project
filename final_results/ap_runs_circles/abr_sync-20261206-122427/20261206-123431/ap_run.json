@@ -1,0 +1,47 @@
+{
+  "experiment": "abr_sync",
+  "mode": "sync-abr-group",
+  "repeat": 2,
+  "media": "media/circles_30s_ladder/dash",
+  "fixed_rep": null,
+  "clients": [
+    "apple",
+    "arcturus",
+    "abena",
+    "janelle"
+  ],
+  "trace": "none",
+  "started_at": "2026-12-06T17:34:31.579Z",
+  "server_ip": "172.16.42.180",
+  "video_goodput": {
+    "measurement": "Observed video chunk-transfer goodput, not saturated AP capacity. Aggregate goodput is averaged over intervals with at least one active chunk transfer.",
+    "per_client": {
+      "apple": {
+        "chunks": 30,
+        "bytes": 10906670,
+        "transfer_s": 7.792,
+        "observed_goodput_mbps": 11.198
+      },
+      "arcturus": {
+        "chunks": 29,
+        "bytes": 10248485,
+        "transfer_s": 13.4,
+        "observed_goodput_mbps": 6.118
+      },
+      "abena": {
+        "chunks": 24,
+        "bytes": 4442184,
+        "transfer_s": 16.725,
+        "observed_goodput_mbps": 2.125
+      },
+      "janelle": {
+        "chunks": 27,
+        "bytes": 3354999,
+        "transfer_s": 18.698,
+        "observed_goodput_mbps": 1.435
+      }
+    },
+    "aggregate_active_transfer_goodput_mbps": 8.371,
+    "aggregate_active_transfer_s": 27.669
+  }
+}

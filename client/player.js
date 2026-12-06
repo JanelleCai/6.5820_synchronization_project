@@ -16,10 +16,14 @@ const CATCHUP = MODE.includes("catchup");
 const CONTROLLED = MODE.includes("adaptive") || MODE.includes("group");
 const GROUP = MODE.includes("group");
 const MANIFEST_URL = `/c/${clientId}/manifest.mpd${ABR ? "" : "?fixed=1"}`;
-const MAX_DRIFT = params.has("max_drift") ? Number(params.get("max_drift")) : NaN; // NaN = never seek
+const MAX_DRIFT = params.has("max_drift")
+  ? Number(params.get("max_drift"))
+  : NaN; // NaN = never seek
 // ?live_delay=<s>: dash.js's target live delay (default: the MPD's 3 s), e.g. a larger static delay
 // for every viewer. dash.js also caps its buffer at this delay.
-const LIVE_DELAY = params.has("live_delay") ? Number(params.get("live_delay")) : NaN;
+const LIVE_DELAY = params.has("live_delay")
+  ? Number(params.get("live_delay"))
+  : NaN;
 
 const PLAYER_SETTINGS = {
   streaming: {
@@ -30,8 +34,8 @@ const PLAYER_SETTINGS = {
 
 let player = null;
 let stalls = 0;
-let ended = false;          // freeze stats once the stream ends (live latency keeps growing otherwise)
-let playState = "idle";     // starting | playing | stalled | ended, as logged
+let ended = false; // freeze stats once the stream ends (live latency keeps growing otherwise)
+let playState = "idle"; // starting | playing | stalled | ended, as logged
 
 // Position / buffer of the current player (p in the metrics: media seconds since stream start).
 function playbackFields() {
@@ -40,7 +44,9 @@ function playbackFields() {
     rate: video.playbackRate, // != 1 while live catch-up adjusts it
     buffer: player.getDashMetrics().getCurrentBufferLevel("video"),
     dashjs_latency: player.getCurrentLiveLatency(),
-    ...(CONTROLLED && ctl.need !== null ? { need: ctl.need, target: ctl.target } : {}),
+    ...(CONTROLLED && ctl.need !== null
+      ? { need: ctl.need, target: ctl.target }
+      : {}),
   };
 }
 
@@ -51,15 +57,42 @@ function playbackFields() {
 // rate curve (0.5x-1.5x), but never speeds up on an almost empty buffer, and skips forward when it
 // is more than `skip_s` behind. -adaptive: target = own need. -group: target = the server's
 // group target, the largest need of the group (server/groupsync.py).
-const CTL = { margin_s: 0.5, hold_s: 30, decay_per_s: 0.05, max_s: 8, skip_s: 1.5, skip_cooldown_s: 3,
-              min_buffer_to_speed_up_s: 0.5, report_every_s: 1 };
-const ctl = { base: null, total: null, need: null, target: null, group: null, lastStall: -Infinity,
-              lastSkip: -Infinity, lastTick: null, reporting: false, lastReport: -Infinity };
+const CTL = {
+  margin_s: 0.5,
+  hold_s: 15,
+  decay_per_s: 0.05,
+  max_s: 8,
+  skip_s: 1.5,
+  skip_cooldown_s: 3,
+  min_buffer_to_speed_up_s: 0.5,
+  report_every_s: 1,
+};
+const ctl = {
+  base: null,
+  total: null,
+  need: null,
+  target: null,
+  group: null,
+  lastStall: -Infinity,
+  lastSkip: -Infinity,
+  lastTick: null,
+  reporting: false,
+  lastReport: -Infinity,
+};
 
 function resetController(baseDelay, totalDuration) {
-  Object.assign(ctl, { base: baseDelay, total: totalDuration, need: baseDelay, target: baseDelay, group: null,
-                       lastStall: -Infinity, lastSkip: -Infinity, lastTick: null, reporting: false,
-                       lastReport: -Infinity });
+  Object.assign(ctl, {
+    base: baseDelay,
+    total: totalDuration,
+    need: baseDelay,
+    target: baseDelay,
+    group: null,
+    lastStall: -Infinity,
+    lastSkip: -Infinity,
+    lastTick: null,
+    reporting: false,
+    lastReport: -Infinity,
+  });
 }
 
 async function reportNeed(now) {
@@ -68,15 +101,26 @@ async function reportNeed(now) {
   try {
     // Throughput (kbps, dash.js's average) tells the server whether any delay could help this viewer.
     const tput = player ? player.getAverageThroughput("video") : NaN;
-    const query = `need=${ctl.need.toFixed(3)}` + (tput > 0 ? `&tput_kbps=${tput.toFixed(0)}` : "");
-    const res = await fetch(`/c/${clientId}/group?${query}`, { cache: "no-store" });
+    const query =
+      `need=${ctl.need.toFixed(3)}` +
+      (tput > 0 ? `&tput_kbps=${tput.toFixed(0)}` : "");
+    const res = await fetch(`/c/${clientId}/group?${query}`, {
+      cache: "no-store",
+    });
     if (res.ok) ctl.group = (await res.json()).target_delay_s;
   } catch {}
   ctl.reporting = false;
 }
 
 function controlTick() {
-  if (!CONTROLLED || !player || ended || ctl.need === null || !["playing", "stalled"].includes(playState)) return;
+  if (
+    !CONTROLLED ||
+    !player ||
+    ended ||
+    ctl.need === null ||
+    !["playing", "stalled"].includes(playState)
+  )
+    return;
   // At the last frame there is nothing left to control. (dash.js sometimes misses the end of a live
   // stream and reports a stall there, which would otherwise raise the need.)
   if (video.currentTime >= ctl.total - 0.1) return;
@@ -90,13 +134,17 @@ function controlTick() {
   } else if (now - ctl.lastStall > CTL.hold_s) {
     ctl.need = Math.max(ctl.base, ctl.need - CTL.decay_per_s * dt);
   }
-  if (GROUP && !ctl.reporting && now - ctl.lastReport >= CTL.report_every_s) reportNeed(now);
+  if (GROUP && !ctl.reporting && now - ctl.lastReport >= CTL.report_every_s)
+    reportNeed(now);
   ctl.target = GROUP && ctl.group !== null ? ctl.group : ctl.need;
 
   const error = latency - ctl.target; // > 0: behind the target
   if (error > CTL.skip_s && now - ctl.lastSkip > CTL.skip_cooldown_s) {
     ctl.lastSkip = now;
-    const to = Math.min(now - Date.parse(joinedStartedAt) / 1000 - ctl.target, ctl.total);
+    const to = Math.min(
+      now - Date.parse(joinedStartedAt) / 1000 - ctl.target,
+      ctl.total,
+    );
     logEvent("seek", { from: video.currentTime, to, target: ctl.target });
     video.currentTime = to;
     return;
@@ -104,15 +152,26 @@ function controlTick() {
   // dash.js 4.7.4's default catch-up curve, cpr = 0.5 (CatchupController._calculateNewPlaybackRateDefault).
   let rate = 0.5 + 1 / (1 + Math.exp(-5 * error));
   const buffer = player.getDashMetrics().getCurrentBufferLevel("video");
-  if (playState === "stalled" || (error > 0 && buffer < CTL.min_buffer_to_speed_up_s)) rate = 1;
-  if (Math.abs(rate - video.playbackRate) >= 0.02 || (rate === 1 && video.playbackRate !== 1)) video.playbackRate = rate;
+  if (
+    playState === "stalled" ||
+    (error > 0 && buffer < CTL.min_buffer_to_speed_up_s)
+  )
+    rate = 1;
+  if (
+    Math.abs(rate - video.playbackRate) >= 0.02 ||
+    (rate === 1 && video.playbackRate !== 1)
+  )
+    video.playbackRate = rate;
 }
 setInterval(controlTick, 250);
 
 async function join() {
   const id = ++joinId;
   flushLog(); // send the previous run's remaining events before switching runs
-  if (player) { player.reset(); player = null; }
+  if (player) {
+    player.reset();
+    player = null;
+  }
   stalls = 0;
   joinedStartedAt = null;
   ended = false;
@@ -130,14 +189,20 @@ async function join() {
       playState = "starting";
       resetController(cfg.target_delay_s, cfg.total_duration_s);
       logEvent("join", {
-        mode: MODE, trace: $("trace").value, ua: navigator.userAgent,
-        abr: ABR, catchup: CATCHUP, max_drift: isNaN(MAX_DRIFT) ? null : MAX_DRIFT,
+        mode: MODE,
+        trace: $("trace").value,
+        ua: navigator.userAgent,
+        abr: ABR,
+        catchup: CATCHUP,
+        max_drift: isNaN(MAX_DRIFT) ? null : MAX_DRIFT,
         live_delay: isNaN(LIVE_DELAY) ? null : LIVE_DELAY,
         ...(CONTROLLED ? { controller: CTL } : {}),
       });
       break;
     }
-    $("status").textContent = cfg.started ? "waiting for live edge..." : "stream not started";
+    $("status").textContent = cfg.started
+      ? "waiting for live edge..."
+      : "stream not started";
     await sleep(250);
   }
 
@@ -147,17 +212,26 @@ async function join() {
   const p = dashjs.MediaPlayer().create();
   player = p;
   p.updateSettings(PLAYER_SETTINGS);
-  if (!isNaN(LIVE_DELAY)) p.updateSettings({ streaming: { delay: { liveDelay: LIVE_DELAY } } });
+  if (!isNaN(LIVE_DELAY))
+    p.updateSettings({ streaming: { delay: { liveDelay: LIVE_DELAY } } });
   if (CONTROLLED) {
     // dash.js caps its buffer target at the live delay it computed at start (3 s from the MPD;
     // MediaPlayerModel.getStableBufferTime), so it would never buffer more than ~3 s however far
     // behind live the controller puts it. Start with the controller's maximum delay instead. Joining
     // at a ~3 s live edge, the start position still clamps to the stream start.
-    p.updateSettings({ streaming: { delay: { liveDelay: CTL.max_s }, buffer: { stableBufferTime: CTL.max_s } } });
+    p.updateSettings({
+      streaming: {
+        delay: { liveDelay: CTL.max_s },
+        buffer: { stableBufferTime: CTL.max_s },
+      },
+    });
   }
 
   // Ignore events from a player that has since been replaced by a rejoin.
-  const on = (event, handler) => p.on(event, (e) => { if (player === p) handler(e); });
+  const on = (event, handler) =>
+    p.on(event, (e) => {
+      if (player === p) handler(e);
+    });
   const events = dashjs.MediaPlayer.events;
   on(events.FRAGMENT_LOADING_COMPLETED, (e) => {
     const r = e.request;
@@ -200,17 +274,21 @@ async function join() {
     flushLog();
     $("status").textContent = "ended";
   });
-  on(events.ERROR, (e) => { $("status").textContent = `error: ${JSON.stringify(e.error)}`; });
+  on(events.ERROR, (e) => {
+    $("status").textContent = `error: ${JSON.stringify(e.error)}`;
+  });
 
   p.initialize(video, MANIFEST_URL, true);
 }
 
 setInterval(() => {
   if (!player || !player.isReady() || ended) return;
-  if (playState !== "starting") logEvent("playback", { state: playState, ...playbackFields() });
+  if (playState !== "starting")
+    logEvent("playback", { state: playState, ...playbackFields() });
   const latency = player.getCurrentLiveLatency();
   $("position").textContent = `${video.currentTime.toFixed(2)} s`;
   $("latency").textContent = `${latency.toFixed(2)} s`;
-  $("buffer").textContent = `${player.getDashMetrics().getCurrentBufferLevel("video").toFixed(2)} s`;
+  $("buffer").textContent =
+    `${player.getDashMetrics().getCurrentBufferLevel("video").toFixed(2)} s`;
   $("stalls").textContent = stalls;
 }, 250);

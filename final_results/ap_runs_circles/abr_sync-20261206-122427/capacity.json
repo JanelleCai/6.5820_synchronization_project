@@ -1,0 +1,57 @@
+{
+  "measurement": "Browser HTTP download goodput to the wired server. Isolated phases estimate each viewer's available rate alone; the concurrent phase estimates shared aggregate and per-viewer goodput. This is not a Wi-Fi PHY rate.",
+  "duration_s": 8,
+  "isolated_per_client": {
+    "apple": {
+      "client": "apple",
+      "received_bytes": 10902398,
+      "duration_s": 8.002,
+      "goodput_mbps": 10.9
+    },
+    "arcturus": {
+      "client": "arcturus",
+      "received_bytes": 17143992,
+      "duration_s": 8.001,
+      "goodput_mbps": 17.142
+    },
+    "abena": {
+      "client": "abena",
+      "received_bytes": 4203419,
+      "duration_s": 8.0,
+      "goodput_mbps": 4.203
+    },
+    "janelle": {
+      "client": "janelle",
+      "received_bytes": 3928976,
+      "duration_s": 8.010199999809265,
+      "goodput_mbps": 3.924
+    }
+  },
+  "concurrent_per_client": {
+    "arcturus": {
+      "client": "arcturus",
+      "received_bytes": 1058488,
+      "duration_s": 8.0,
+      "goodput_mbps": 1.058
+    },
+    "apple": {
+      "client": "apple",
+      "received_bytes": 11278471,
+      "duration_s": 8.000699999809266,
+      "goodput_mbps": 11.277
+    },
+    "abena": {
+      "client": "abena",
+      "received_bytes": 571950,
+      "duration_s": 8.001,
+      "goodput_mbps": 0.572
+    },
+    "janelle": {
+      "client": "janelle",
+      "received_bytes": 166440,
+      "duration_s": 8.014099999904632,
+      "goodput_mbps": 0.166
+    }
+  },
+  "concurrent_aggregate_goodput_mbps": 13.073
+}

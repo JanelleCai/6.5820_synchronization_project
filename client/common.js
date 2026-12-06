@@ -11,10 +11,18 @@
 const params = new URLSearchParams(location.search);
 // A generated id is never written to the URL: copying / duplicating the tab would otherwise
 // give two tabs the same id, and they'd share one trace on the server.
-const clientId = params.get("client") || `c-${Math.random().toString(36).slice(2, 6)}`;
+const clientId =
+  params.get("client") || `c-${Math.random().toString(36).slice(2, 6)}`;
 const MODES = [
-  "sync", "sync-group-pacing", "sync-abr-group",
-  "dash", "dash-abr", "dash-catchup", "dash-abr-catchup", "dash-abr-adaptive", "dash-abr-group",
+  "sync",
+  "sync-group-pacing",
+  "sync-abr-group",
+  "dash",
+  "dash-abr",
+  "dash-catchup",
+  "dash-abr-catchup",
+  "dash-abr-adaptive",
+  "dash-abr-group",
 ];
 const MODE = MODES.includes(params.get("mode")) ? params.get("mode") : "sync";
 const IS_DASH = MODE.startsWith("dash");
@@ -22,11 +30,14 @@ const IS_DASH = MODE.startsWith("dash");
 const video = document.getElementById("video");
 const $ = (id) => document.getElementById(id);
 let joinedStartedAt = null; // server start time of the stream we're playing
-let joinId = 0;             // bumps on each join, so an older pending join gives up
+let joinId = 0; // bumps on each join, so an older pending join gives up
 
-const getConfig = async () => (
-  await fetch(`/config?mode=${encodeURIComponent(MODE)}`, { cache: "no-store" })
-).json();
+const getConfig = async () =>
+  (
+    await fetch(`/config?mode=${encodeURIComponent(MODE)}`, {
+      cache: "no-store",
+    })
+  ).json();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- experiment event log -----------------------------------------------------
@@ -43,16 +54,20 @@ async function syncClock(samples = 5) {
   let best = null;
   for (let k = 0; k < samples; k++) {
     const t0 = Date.now();
-    const server = Date.parse(await (await fetch("/time", { cache: "no-store" })).text());
+    const server = Date.parse(
+      await (await fetch("/time", { cache: "no-store" })).text(),
+    );
     const t1 = Date.now();
-    if (!best || t1 - t0 < best.rtt) best = { rtt: t1 - t0, offset: server - (t0 + t1) / 2 };
+    if (!best || t1 - t0 < best.rtt)
+      best = { rtt: t1 - t0, offset: server - (t0 + t1) / 2 };
   }
   logClockOffsetMs = best.offset;
 }
 syncClock();
 setInterval(syncClock, 30000);
 
-const serverTime = (localMs = Date.now()) => (localMs + logClockOffsetMs) / 1000;
+const serverTime = (localMs = Date.now()) =>
+  (localMs + logClockOffsetMs) / 1000;
 
 // Only events while joined to a stream are logged; they're tagged with that stream's run.
 function logEvent(type, fields = {}) {
@@ -62,10 +77,19 @@ function logEvent(type, fields = {}) {
 
 function flushLog(beacon = false) {
   if (!pendingEvents.length || joinedStartedAt === null) return;
-  const body = JSON.stringify({ run: joinedStartedAt, client: clientId, events: pendingEvents });
+  const body = JSON.stringify({
+    run: joinedStartedAt,
+    client: clientId,
+    events: pendingEvents,
+  });
   pendingEvents = [];
   if (beacon) navigator.sendBeacon("/log", body);
-  else fetch("/log", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  else
+    fetch("/log", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
 }
 setInterval(flushLog, 1000);
 addEventListener("pagehide", () => {
@@ -76,7 +100,9 @@ addEventListener("pagehide", () => {
 // --- mode -------------------------------------------------------------------
 
 $("mode").value = MODE;
-$("title").textContent = IS_DASH ? `DASH live client (${MODE})` : "Synchronized live client";
+$("title").textContent = IS_DASH
+  ? `DASH live client (${MODE})`
+  : "Synchronized live client";
 $("mode").onchange = () => {
   params.set("mode", $("mode").value);
   location.search = `?${params}`; // reload with the other client
@@ -104,7 +130,8 @@ async function applyTrace() {
 (async () => {
   const traces = await (await fetch("/traces")).json();
   for (const t of traces) {
-    const label = t.mbps === null ? "none (unshaped)" : `${t.name} (${t.mbps} Mbps)`;
+    const label =
+      t.mbps === null ? "none (unshaped)" : `${t.name} (${t.mbps} Mbps)`;
     $("trace").add(new Option(label, t.name));
   }
   const wanted = params.get("trace");
@@ -113,14 +140,18 @@ async function applyTrace() {
   await applyTrace();
 })();
 
-$("trace").onchange = async () => { updateUrl(); await applyTrace(); };
+$("trace").onchange = async () => {
+  updateUrl();
+  await applyTrace();
+};
 
 // --- stream controls --------------------------------------------------------
 
 $("start").onclick = async () => {
   const res = await fetch("/start", { method: "POST" });
   const cfg = await res.json();
-  $("status").textContent = `stream started (${cfg.num_segments} x ${cfg.segment_duration_s}s chunks)`;
+  $("status").textContent =
+    `stream started (${cfg.num_segments} x ${cfg.segment_duration_s}s chunks)`;
 };
 
 // Restart the experiment: reset the server's live clock. Every joined client (including this
@@ -134,7 +165,18 @@ $("restart").onclick = async () => {
 $("join").onclick = () => join();
 
 function resetStats() {
-  for (const stat of ["position", "latency", "lag", "group-delay", "group-rate", "group-vote", "buffer", "skipped", "offset", "segment"]) {
+  for (const stat of [
+    "position",
+    "latency",
+    "lag",
+    "group-delay",
+    "group-rate",
+    "group-vote",
+    "buffer",
+    "skipped",
+    "offset",
+    "segment",
+  ]) {
     $(stat).textContent = "-";
   }
   $("stalls").textContent = "0";
@@ -188,7 +230,7 @@ setInterval(async () => {
 
 // Load the mode's player script.
 for (const src of IS_DASH
-  ? ["https://cdnjs.cloudflare.com/ajax/libs/dashjs/4.7.4/dash.all.min.js", "/client/player.js"]
+  ? ["/client/vendor/dash.all.min.js", "/client/player.js"]
   : ["/client/sync_player.js"]) {
   const s = document.createElement("script");
   s.src = src;

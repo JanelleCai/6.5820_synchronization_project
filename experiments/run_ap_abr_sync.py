@@ -7,7 +7,7 @@ import run_ap
 
 
 run_ap.PROFILES["abr_sync"] = {
-    "media": Path("media/circles_30s_ladder/dash"),
+    "media": Path("media/bbb_30s_ladder/dash"),
     "fixed_rep": None,
     "runs": run_ap.make_runs(
         ("dash-abr-catchup", "dash-abr-group", "sync-abr-group"), (1, 2)

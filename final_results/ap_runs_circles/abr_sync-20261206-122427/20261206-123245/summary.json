@@ -1,0 +1,70 @@
+{
+  "run": "20261206-123245",
+  "run_end": {
+    "reason": "all_ended",
+    "unfinished": []
+  },
+  "clients": 4,
+  "epsilon_s": 0.1,
+  "window_s": [
+    0.0,
+    38.0
+  ],
+  "L_mean_s": 5.540152662378785,
+  "L_per_client_s": {
+    "abena": 5.947402123168838,
+    "apple": 5.219700004508157,
+    "arcturus": 5.3566661884631035,
+    "janelle": 5.764529199440686
+  },
+  "S_mean": 0.5509396636993076,
+  "D_mean_s": 0.3238722728814764,
+  "stall_count": {
+    "abena": 2,
+    "apple": 0,
+    "arcturus": 0,
+    "janelle": 5
+  },
+  "stall_time_s": {
+    "abena": 2.0856503166198728,
+    "apple": 0,
+    "arcturus": 0,
+    "janelle": 3.5721988836517333
+  },
+  "unreported_stall_count": {
+    "abena": 1,
+    "apple": 0,
+    "arcturus": 0,
+    "janelle": 1
+  },
+  "skip_count": {
+    "abena": 1,
+    "apple": 0,
+    "arcturus": 0,
+    "janelle": 1
+  },
+  "skipped_s": {
+    "abena": 8.124500091552735,
+    "apple": 0,
+    "arcturus": 0,
+    "janelle": 2.9243989275207523
+  },
+  "skipped_planned_s": {
+    "abena": 0.0,
+    "apple": 0.0,
+    "arcturus": 0.0,
+    "janelle": 0.0
+  },
+  "bitrate_mean_kbps": {
+    "abena": 1159.2307692307693,
+    "apple": 3000.0,
+    "arcturus": 2924.3333333333335,
+    "janelle": 1063.7096774193549
+  },
+  "bitrate_switches": {
+    "abena": 5,
+    "apple": 0,
+    "arcturus": 1,
+    "janelle": 11
+  }
+}
