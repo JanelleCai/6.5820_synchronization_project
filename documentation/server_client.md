@@ -250,7 +250,7 @@ python server/server.py --autostart  # start the live clock on launch instead of
 - reset on `POST /start`
 
 **client**
-- `MediaSource` + one `SourceBuffer`; `init.m4s` once, then one `next-chunk` request in flight, sent when the buffer ahead is ≤ 1.5 s (`?ahead=` to change). On a quality change, the new representation's init segment is appended before its chunk
+- `MediaSource` + one `SourceBuffer`; `init.m4s` once, then one `next-chunk` request in flight, sent when the buffer ahead is ≤ 1.5 s (`?ahead=` to change) and no skip is still pending (otherwise the server, which can't see the pending jump, would skip the same lag twice). On a quality change, the new representation's init segment is appended before its chunk
 - `sync` reports playback state every 250 ms but stays at 1×; `sync-group-pacing` and `sync-abr-group` follow the shared rate. The stats show current target delay and playback rate
 - a skip leaves a gap in the buffer. The client jumps to `X-Play-From` when the playhead reaches the end of what it was playing. If the chunk arrives during a stall, it jumps right away: otherwise the new data lets the decoder flush the ~3 frames Chrome holds back before a gap, which made the viewer ~0.09 s late
 - measures its restart delay after every start / jump / stall and reports it (`X-Start-Delay`); old ranges > 10 s behind are evicted
