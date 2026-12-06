@@ -199,7 +199,9 @@ async function join() {
 
 async function fetchLoop(id, signal) {
   while (id === joinId) {
-    while (started && bufferAhead() > REQUEST_AHEAD_S && id === joinId) await sleep(20);
+    // bufferAhead() ends at a skip's gap, and the server doesn't know about the pending jump:
+    // asking before the jump would make it see the same lag and skip a second time.
+    while (started && (bufferAhead() > REQUEST_AHEAD_S || jumps.length) && id === joinId) await sleep(20);
     if (id !== joinId) return;
 
     const s = ++seq;
