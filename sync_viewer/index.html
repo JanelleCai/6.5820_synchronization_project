@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch-party sync replay</title>
+<meta name="claude:search" content="A broadcast-style multiviewer that replays simulated live-stream playback from four or five viewers on emulated network links, once for each of three streaming approaches. Big Buck Bunny tiles play side by side so you can see which viewers drift apart, stall or drop quality. A shared transport scrubs all of them together, with a per-approach sync gauge and spread-over-time strip.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a lab result shown to classmates, precise and calm
+   IDEA a broadcast control-room multiviewer: feeds in a grid, tally borders, timecode under each
+   PICTURE twelve live tiles (3 approaches x 4 devices) replaying the real logs, plus a sync gauge per row
+   COLOUR control-room charcoal in both themes; tally green in sync, amber drifting, red stalled; four viewer hues
+   TYPE Space Grotesk 500/700 + Inter
+   LAYOUT title + transport across the top; one band per approach: label column left, tiles right; phone: label, 2x2 tiles, gauge */
+:root{color-scheme:dark;--bg:#111317;--panel:#1a1d23;--edge:#2b2f37;--ink:#eef0f3;--mute:#9aa1ad;--ok:#3ddc84;--warn:#ffb020;--bad:#ff4d4f;--acc:#ff4f00}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink)}
+body{font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Space Grotesk",Inter,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0}
+h1{font-size:clamp(30px,4vw,44px);font-weight:700;text-wrap:balance}
+h2{font-size:22px;font-weight:700}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1400px;margin:0 auto}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:24px 40px;align-items:end;border-bottom:1px solid var(--edge)}
+.lede{color:var(--mute);max-width:62ch;margin:12px 0 0}
+.lede b{color:var(--ink);font-weight:600}
+.transport{background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:14px 16px;display:grid;gap:12px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button{font:600 15px Inter,sans-serif;color:var(--ink);background:#262a32;border:1px solid var(--edge);border-radius:8px;min-height:44px;padding:0 16px;cursor:pointer}
+button:hover{background:#303540}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+#play{background:var(--acc);border-color:var(--acc);color:#fff;min-width:96px}
+.seg{display:inline-flex}.seg button{border-radius:0}.seg button:first-child{border-radius:8px 0 0 8px}.seg button:last-child{border-radius:0 8px 8px 0}
+.clock{font:500 28px "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
+.clock small{font:400 13px Inter,sans-serif;color:var(--mute);display:block;text-align:right}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);background:transparent}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.legend .t{width:14px;height:10px;border-radius:2px;background:none;border:2px solid}
+.load{font-size:13px;color:var(--mute)}
+.mode{display:grid;grid-template-columns:minmax(190px,240px) minmax(0,1fr);gap:20px 28px;border-bottom:1px solid var(--edge)}
+.mode .tag{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.mode p{color:var(--mute);font-size:15px;margin:8px 0 14px}
+.stats{display:grid;grid-template-columns:auto auto;gap:2px 14px;font-size:14px;margin:0}
+.stats dt{color:var(--mute)}.stats dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.now{margin-top:14px;padding-top:12px;border-top:1px solid var(--edge);font-size:14px}
+.now strong{font:500 30px "Space Grotesk",sans-serif;display:block;font-variant-numeric:tabular-nums;white-space:nowrap}
+.feeds{container-type:inline-size}
+.tiles{display:grid;grid-template-columns:repeat(var(--n,4),minmax(0,1fr));gap:10px}
+@container (max-width:760px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.tiles>.tile:nth-child(5):last-child{grid-column:1/-1;width:calc(50% - 5px);justify-self:center}}
+.tile{position:relative;aspect-ratio:16/9;background:#000;border-radius:6px;overflow:hidden;outline:3px solid var(--edge);outline-offset:-3px;transition:outline-color .15s}
+.tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:filter .3s}
+.tile[data-s=sync]{outline-color:var(--ok)}.tile[data-s=drift]{outline-color:var(--warn)}.tile[data-s=stall]{outline-color:var(--bad)}
+.lab{position:absolute;left:8px;right:8px;display:flex;justify-content:space-between;gap:6px;font-size:13px;font-weight:600;pointer-events:none}
+.lab span{background:rgba(0,0,0,.72);padding:2px 7px;border-radius:4px;white-space:nowrap}
+.lab b{font-weight:600}.lab em{font-style:normal;font-weight:400;color:#c9ced6}
+.lab [data-k=q]{font-weight:400;color:#c9ced6}
+.lab.b{bottom:6px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.lab i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+.lab{z-index:2}
+.cover{position:absolute;inset:0;z-index:1;display:none;place-items:center;align-content:center;gap:8px;background:rgba(0,0,0,.55);font-weight:600;font-size:14px}
+.tile[data-c] .cover{display:grid}
+.spin{width:28px;height:28px;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:r .8s linear infinite}
+.tile[data-c=wait] .spin,.tile[data-c=end] .spin{display:none}
+@keyframes r{to{transform:rotate(1turn)}}
+.gauge{position:relative;height:44px;margin-top:12px;background:var(--panel);border:1px solid var(--edge);border-radius:6px}
+.gauge .eps{position:absolute;top:0;bottom:0;background:rgba(61,220,132,.16);border-inline:1px solid rgba(61,220,132,.5)}
+.gauge .mid{position:absolute;top:0;bottom:0;width:1px;background:var(--mute)}
+.gauge .dot{position:absolute;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;border:2px solid var(--bg);transition:left .1s linear}
+.gauge .ax{position:absolute;bottom:2px;font-size:11px;color:var(--mute);transform:translateX(-50%);pointer-events:none}
+.gcap{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--mute);margin-top:4px}
+.fig{position:relative;height:64px;margin-top:10px;cursor:pointer}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%}
+footer{color:var(--mute);font-size:13px}
+footer a{color:var(--ink)}
+@media(prefers-reduced-motion:reduce){.spin{animation:none}.gauge .dot,.tile,.tile video{transition:none}}
+@media(max-width:1100px){.top{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:900px){.mode{grid-template-columns:minmax(0,1fr)}.mode aside{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 20px}.mode aside>h2,.mode aside>.tag,.mode aside>p{grid-column:1/-1}.now{margin-top:0;border:0;padding-top:0}}
+@media(max-width:600px){.clock{font-size:22px}.lab{font-size:12px}.lab [data-k=live],.gcap span:nth-child(2){display:none}.mode aside{display:block}.now{margin-top:14px;padding-top:12px;border-top:1px solid var(--edge)}.tiles{gap:6px}}
+</style>
+</head>
+<body>
+<header class="band top">
+  <div class="wrap" style="max-width:none">
+    <h1>Same stream, different networks: how far apart do viewers drift?</h1>
+    <p class="lede">A replay of <b>simulated playback logs</b>: headless Chrome viewers, each on its own emulated network link, watching the same 60 s live stream, once per approach. Each tile shows the frame that device was showing at that moment; the burned-in frame counter makes offsets easy to read. Pause and compare counters across a row.</p>
+  </div>
+  <div class="transport">
+    <div class="row">
+      <button id="play" type="button">Play</button>
+      <button id="restart" type="button">Restart</button>
+      <span class="seg" role="group" aria-label="Scenario">
+        <button type="button" data-exp="venue_mix" aria-pressed="true">Venue mix</button><button type="button" data-exp="oboe_mix" aria-pressed="false">Oboe traces</button>
+      </span>
+      <span class="seg" role="group" aria-label="Speed">
+        <button type="button" data-spd="0.25" aria-pressed="false">¼×</button><button type="button" data-spd="0.5" aria-pressed="false">½×</button><button type="button" data-spd="1" aria-pressed="true">1×</button>
+      </span>
+      <div class="clock"><span id="clk">0.0 s</span><small>since stream start</small></div>
+    </div>
+    <input id="scrub" type="range" min="0" max="75" step="0.05" value="0" aria-label="Time since stream start">
+    <div class="legend">
+      <span><i class="t" style="border-color:var(--ok)"></i>within 0.1 s of the group</span>
+      <span><i class="t" style="border-color:var(--warn)"></i>drifted</span>
+      <span><i class="t" style="border-color:var(--bad)"></i>rebuffering</span>
+      <span>Blur = lower bitrate rung</span>
+      <span class="load" id="load">Loading video…</span>
+    </div>
+    <div class="legend" id="links"></div>
+  </div>
+</header>
+<main id="modes"></main>
+<footer class="band"><div class="wrap">
+  Playback positions sampled every 250 ms by each client and interpolated between samples; quality is the bitrate rung of the chunk on screen. Data: <code>results/venue_mix</code> and <code>results/oboe_mix</code> (headless runs of <code>experiments/run.py</code>), exported with <code>scripts/export_sync_viewer.py</code>.
+  Video: <a href="https://peach.blender.org/">Big Buck Bunny</a> © 2008 Blender Foundation, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>; 30 s excerpt played twice to fill the 60 s stream, rescaled, frame counter added.
+</div></footer>
+<script src="data.js"></script>
+<script>
+{
+const RUNS = window.SYNC_RUNS || [];
+const MODES = [
+  {mode:'dash-abr-catchup', name:'Baseline', blurb:'Stock dash.js. Each viewer runs its own bitrate adaptation and its own live catch-up; nobody coordinates.'},
+  {mode:'dash-abr-group', name:'Group delay', blurb:'dash.js adaptation, but the server picks one target live delay for the whole group and every viewer steers to it.'},
+  {mode:'sync-abr-group', name:'Server-synced', blurb:'The server hands out every chunk on one shared clock; viewers pace together while each picks its own quality.'},
+];
+const HUES = ['#4cc9f0','#f72585','#b8f35a','#ffd166','#ff8c42'];
+const LINKS = {flat_12mbps:'steady 12 Mbps', outage3s_every15s_3mbps:'3 Mbps, 3 s outage every 15 s', square_2mbps_0:'flips 2 ↔ 0.25 Mbps every 10 s', step_2mbps_to_0:'2 Mbps, drops to 0.3 Mbps at 20 s', oboe:'real Oboe trace, avg '};
+const linkOf = tr => { if (!tr) return ''; for (const k in LINKS) if (tr.startsWith(k)) return k === 'oboe' ? LINKS.oboe + (tr.split('_')[1] || '').replace('mbps',' Mbps') : LINKS[k]; return tr; };
+const short = n => String(n).replace(/-\d+$/, '');
+const EPS = 0.1, RANGE = 2;
+const BLUR = {234:1.8,360:1,432:.6,540:.25,720:0};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = (x,d=2) => (x>=0?'+':'−')+Math.abs(x).toFixed(d);
+
+let exp = 'venue_mix', speed = 1, playing = false, t = 0, last = null, src = 'bbb.mp4', tEnd = 35;
+const rows = [];
+
+// position of one client at wall time t (s since stream start); null before first frame
+function pos(cl, t, dur){
+  const k = cl.keys; if (!k.length || t < k[0][0]) return null;
+  let lo = 0, hi = k.length - 1;
+  while (lo < hi){ const m = (lo + hi + 1) >> 1; if (k[m][0] <= t) lo = m; else hi = m - 1; }
+  const [t0,p0,r0,s0] = k[lo], nx = k[lo+1];
+  if (s0 === 'e') return {p:dur, s:'e'};
+  if (s0 === 's') return {p:p0, s:'s'};
+  let p = p0 + (t - t0) * (r0 || 1);
+  if (nx && nx[1] >= p0) p = Math.min(p, nx[1]);
+  return {p:Math.min(p, dur), s:'p'};
+}
+const median = a => { const b=[...a].sort((x,y)=>x-y), n=b.length; return n%2?b[(n-1)/2]:(b[n/2-1]+b[n/2])/2; };
+
+function render(){
+  const cur = RUNS.filter(r => r.experiment === exp);
+  // a viewer stuck long after the stream ends would stretch the timeline; cap at 15 s past the end
+  tEnd = Math.ceil(Math.min(Math.max(...cur.map(r => r.duration_s)) + 15, Math.max(...cur.map(r => r.end_t))));
+  const ref = cur[0];
+  document.getElementById('links').innerHTML = ref ? ref.clients.map((c,ci) => `<span><i style="background:${HUES[ci%5]}"></i><b style="color:var(--ink)">${esc(short(c.name))}</b>: ${esc(linkOf(c.trace))}</span>`).join('') : '';
+  document.getElementById('scrub').max = tEnd; t = Math.min(t, tEnd);
+  const host = document.getElementById('modes');
+  rows.forEach(r => r.ro && r.ro.disconnect());
+  rows.length = 0;
+  host.innerHTML = MODES.map((m,mi) => {
+    const run = cur.find(r => r.mode === m.mode);
+    if (!run) return `<section class="band mode"><aside><h2>${esc(m.name)}</h2><p>Not run in this scenario.</p></aside></section>`;
+    const s = run.summary, stall = run.clients.reduce((a,c) => a + (c.stall_time_s||0), 0);
+    return `<section class="band mode" id="m${mi}">
+      <aside>
+        <h2>${esc(m.name)}</h2>
+        <div class="tag">${esc(m.mode)}</div>
+        <p>${esc(m.blurb)}</p>
+        <dl class="stats">
+          <dt>Pairs in sync, avg</dt><dd>${Math.round(s.S_mean*100)}%</dd>
+          <dt>Mean pairwise gap</dt><dd>${s.D_mean_s.toFixed(2)} s</dd>
+          <dt>Behind live, avg</dt><dd>${s.L_mean_s.toFixed(1)} s</dd>
+          <dt>Rebuffering, total</dt><dd>${stall.toFixed(1)} s</dd>
+        </dl>
+        <div class="now">Spread right now<strong data-k="spread">–</strong><span data-k="pairs" style="color:var(--mute)"></span></div>
+      </aside>
+      <div class="feeds">
+        <div class="tiles" style="--n:${run.clients.length}">${run.clients.map((c,ci) => `
+          <div class="tile" data-c="wait" title="${esc(short(c.name))}: ${esc(linkOf(c.trace))}">
+            <video muted playsinline preload="auto"></video>
+            <div class="lab b"><span><i style="background:${HUES[ci%5]}"></i>${esc(short(c.name))} <b data-k="q"></b></span><span><b data-k="off"></b> <em data-k="live"></em></span></div>
+            <div class="cover"><div class="spin"></div><span data-k="msg">Joining…</span></div>
+          </div>`).join('')}
+        </div>
+        <div class="gauge" aria-label="Playback offset of each viewer from the group median">
+          <div class="eps" style="left:${50-EPS/RANGE*50}%;width:${EPS/RANGE*100}%"></div><div class="mid" style="left:50%"></div>
+          ${[-1,1].map(v => `<span class="ax" style="left:${50+v/RANGE*50}%">${v>0?'+':'−'}${Math.abs(v)} s</span>`).join('')}
+          ${run.clients.map((c,ci) => `<div class="dot" style="left:50%;background:${HUES[ci%5]};display:none"></div>`).join('')}
+        </div>
+        <div class="gcap"><span>← behind the group</span><span>offset from the group median</span><span>ahead →</span></div>
+        <div class="fig" title="Spread (fastest minus slowest viewer) over the run; click to jump"><canvas></canvas></div>
+      </div>
+    </section>`;
+  }).join('');
+  MODES.forEach((m,mi) => {
+    const run = cur.find(r => r.mode === m.mode), el = document.getElementById('m'+mi);
+    if (!run || !el) return;
+    const tiles = [...el.querySelectorAll('.tile')];
+    const row = {run, el, tiles, vids: tiles.map(x => x.querySelector('video')), dots: [...el.querySelectorAll('.dot')], cv: el.querySelector('canvas')};
+    row.vids.forEach(v => { v.src = src; });
+    // spread over time, sampled every 0.1 s
+    row.series = [];
+    for (let x = 0; x <= tEnd; x += 0.1){
+      const ps = run.clients.map(c => pos(c, x, run.duration_s)).filter(q => q && q.s !== 'e').map(q => q.p);
+      row.series.push(ps.length > 1 ? Math.max(...ps) - Math.min(...ps) : null);
+    }
+    row.cv.parentElement.addEventListener('click', e => { const b = row.cv.getBoundingClientRect(); seek((e.clientX - b.left) / b.width * tEnd); });
+    row.ro = new ResizeObserver(() => drawSpark(row)); row.ro.observe(row.cv);
+    rows.push(row);
+  });
+  update(true);
+}
+
+function drawSpark(row){
+  const c = row.cv, W = c.clientWidth, H = c.clientHeight, dpr = devicePixelRatio || 1;
+  if (!W) return;
+  c.width = W*dpr; c.height = H*dpr;
+  const g = c.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,H);
+  const top = 4, base = H - 16, ymax = 3, sx = x => x / tEnd * W, sy = v => base - Math.min(v, ymax) / ymax * (base - top);
+  g.fillStyle = '#1a1d23'; g.fillRect(0, top, W, base - top);
+  g.fillStyle = 'rgba(61,220,132,.25)'; g.fillRect(0, sy(EPS), W, base - sy(EPS));
+  g.beginPath(); let on = false;
+  row.series.forEach((v,i) => { const x = sx(i*0.1); if (v == null){ if (on){ g.lineTo(x, base); } on = false; return; } if (!on){ g.moveTo(x, base); on = true; } g.lineTo(x, sy(v)); });
+  if (on) g.lineTo(W, base);
+  g.fillStyle = 'rgba(255,176,32,.55)'; g.fill();
+  g.font = '11px Inter, sans-serif'; g.fillStyle = '#9aa1ad'; g.textBaseline = 'alphabetic';
+  g.fillText('spread over time (0–3 s)', 6, top + 12);
+  for (let s = 0; s <= tEnd; s += W < 520 ? 10 : 5) if (sx(s) < W - 30) g.fillText(s + ' s', sx(s) + 2, H - 3);
+  const px = sx(t); g.fillStyle = '#ff4f00'; g.fillRect(px - 1, 0, 2, base);
+  row.px = px;
+}
+
+function update(force){
+  document.getElementById('clk').textContent = t.toFixed(1) + ' s';
+  document.getElementById('scrub').value = t;
+  for (const row of rows){
+    const {run, tiles, vids, dots} = row, cls = run.clients;
+    const st = cls.map(c => pos(c, t, run.duration_s));
+    const act = st.map((q,i) => q && q.s !== 'e' ? q.p : null).filter(v => v != null);
+    const med = act.length ? median(act) : null;
+    let ok = 0, n = 0;
+    for (let i = 0; i < act.length; i++) for (let j = i + 1; j < act.length; j++){ n++; if (Math.abs(act[i]-act[j]) <= EPS) ok++; }
+    row.el.querySelector('[data-k=spread]').textContent = act.length > 1 ? (Math.max(...act) - Math.min(...act)).toFixed(2) + ' s' : '–';
+    row.el.querySelector('[data-k=pairs]').textContent = n ? `${ok} of ${n} pairs within ${EPS} s` : 'waiting for viewers';
+    st.forEach((q,i) => {
+      const tile = tiles[i], v = vids[i], dot = dots[i], c = cls[i];
+      const q2 = k => tile.querySelector(`[data-k=${k}]`);
+      if (!q){ tile.dataset.c = 'wait'; tile.dataset.s = ''; q2('msg').textContent = c.joined != null && t >= c.joined ? 'Buffering first chunk…' : 'Joining…'; dot.style.display = 'none'; q2('off').textContent = ''; q2('live').textContent = ''; if (!v.paused) v.pause(); if (force && v.readyState) v.currentTime = 0; return; }
+      const p = q.p;
+      const repId = c.chunks[String(Math.min(Math.floor(p) + 1, run.duration_s))];
+      const r = repId != null ? run.representations[repId] : null;
+      q2('q').textContent = r ? r.height + 'p' : '';
+      v.style.filter = r && BLUR[r.height] ? `blur(${BLUR[r.height]}px)` : '';
+      const live = Math.min(t, run.duration_s) - p;
+      q2('live').textContent = q.s === 'e' ? '' : '· lag ' + live.toFixed(1) + ' s';
+      if (q.s === 'e'){ tile.dataset.c = 'end'; tile.dataset.s = ''; q2('msg').textContent = 'Finished'; q2('off').textContent = ''; dot.style.display = 'none'; }
+      else {
+        const off = p - med;
+        tile.dataset.c = q.s === 's' ? 'stall' : ''; if (!tile.dataset.c) delete tile.dataset.c;
+        q2('msg').textContent = 'Rebuffering';
+        tile.dataset.s = q.s === 's' ? 'stall' : Math.abs(off) <= EPS ? 'sync' : 'drift';
+        q2('off').textContent = fmt(off) + ' s';
+        dot.style.display = ''; dot.style.left = (50 + Math.max(-1, Math.min(1, off / RANGE)) * 48) + '%';
+      }
+      // drive the <video>: follow at the logged rate, correct drift by nudging the rate, seek when far off
+      if (!v.readyState) return;
+      const target = Math.min(p, v.duration - 0.05 || p), err = target - v.currentTime;
+      if (!playing || q.s !== 'p'){
+        if (!v.paused) v.pause();
+        if (Math.abs(err) > 0.03 && !v.seeking) v.currentTime = target;
+      } else {
+        if (Math.abs(err) > 0.3 && !v.seeking) v.currentTime = target;
+        v.playbackRate = Math.max(0.1, speed * (1 + Math.max(-0.15, Math.min(0.15, err))));
+        if (v.paused) v.play().catch(() => {});
+      }
+    });
+    if (row.px == null || Math.abs((t / tEnd) * row.cv.clientWidth - row.px) > 1) drawSpark(row);
+  }
+}
+
+function frame(now){
+  if (playing && last != null){ t = Math.min(tEnd, t + (now - last) / 1000 * speed); if (t >= tEnd) setPlaying(false); }
+  last = now; update(false); requestAnimationFrame(frame);
+}
+function setPlaying(on){ playing = on; document.getElementById('play').textContent = on ? 'Pause' : 'Play'; }
+function seek(x){ t = Math.max(0, Math.min(tEnd, x)); update(true); }
+
+document.getElementById('play').addEventListener('click', () => { if (t >= tEnd) t = 0; setPlaying(!playing); });
+document.getElementById('restart').addEventListener('click', () => { seek(0); setPlaying(true); });
+document.getElementById('scrub').addEventListener('input', e => seek(+e.target.value));
+document.querySelectorAll('[data-exp]').forEach(b => b.addEventListener('click', () => {
+  exp = b.dataset.exp; document.querySelectorAll('[data-exp]').forEach(x => x.setAttribute('aria-pressed', x === b)); render();
+}));
+document.querySelectorAll('[data-spd]').forEach(b => b.addEventListener('click', () => {
+  speed = +b.dataset.spd; document.querySelectorAll('[data-spd]').forEach(x => x.setAttribute('aria-pressed', x === b));
+}));
+document.addEventListener('keydown', e => {
+  if (e.target.closest('button,input')) return;
+  if (e.key === ' '){ e.preventDefault(); setPlaying(!playing); }
+  if (e.key === 'ArrowLeft') seek(t - 0.5);
+  if (e.key === 'ArrowRight') seek(t + 0.5);
+});
+
+
+// load the clip once into memory so all twelve tiles share it and seek instantly
+(async () => {
+  const L = document.getElementById('load');
+  try {
+    const res = await fetch('bbb.mp4'); if (!res.ok) throw 0;
+    const total = +res.headers.get('Content-Length') || 0, rd = res.body.getReader(), parts = []; let got = 0;
+    for (;;){ const {done, value} = await rd.read(); if (done) break; parts.push(value); got += value.length; L.textContent = `Loading video… ${(got/1e6).toFixed(1)}${total ? ' of ' + (total/1e6).toFixed(1) : ''} MB`; }
+    src = URL.createObjectURL(new Blob(parts, {type:'video/mp4'}));
+  } catch { src = 'bbb.mp4'; }
+  L.textContent = '';
+  render();
+})();
+render();
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
