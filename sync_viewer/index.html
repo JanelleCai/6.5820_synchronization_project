@@ -3,133 +3,167 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Watch-party sync replay</title>
-<meta name="claude:search" content="A broadcast-style multiviewer that replays simulated live-stream playback from four or five viewers on emulated network links, once for each of three streaming approaches. Big Buck Bunny tiles play side by side so you can see which viewers drift apart, stall or drop quality. A shared transport scrubs all of them together, with a per-approach sync gauge and spread-over-time strip.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<title>Viewer Synchronization Project</title>
+<meta name="claude:search" content="A broadcast-style multiviewer that replays simulated live-stream playback from four or five viewers on emulated network links, once for each of three streaming approaches. Big Buck Bunny tiles play side by side so you can see which viewers drift apart, stall or drop quality. A shared transport scrubs all of them together, with a per-approach spread-over-time chart.">
 <style>
-/* VOICE work: a lab result shown to classmates, precise and calm
-   IDEA a broadcast control-room multiviewer: feeds in a grid, tally borders, timecode under each
-   PICTURE twelve live tiles (3 approaches x 4 devices) replaying the real logs, plus a sync gauge per row
-   COLOUR control-room charcoal in both themes; tally green in sync, amber drifting, red stalled; four viewer hues
-   TYPE Space Grotesk 500/700 + Inter
-   LAYOUT title + transport across the top; one band per approach: label column left, tiles right; phone: label, 2x2 tiles, gauge */
-:root{color-scheme:dark;--bg:#111317;--panel:#1a1d23;--edge:#2b2f37;--ink:#eef0f3;--mute:#9aa1ad;--ok:#3ddc84;--warn:#ffb020;--bad:#ff4d4f;--acc:#ff4f00}
+:root{color-scheme:dark;--bg:#111317;--panel:#1a1d23;--edge:#2b2f37;--ink:#eef0f3;--mute:#a3aab6;--ok:#3ddc84;--warn:#f5d76e;--bad:#ff5c5e;--acc:#8ea2ff}
 *{box-sizing:border-box;min-width:0}
-html,body{margin:0;background:var(--bg);color:var(--ink)}
-body{font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
-h1,h2{font-family:"Space Grotesk",Inter,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0}
-h1{font-size:clamp(30px,4vw,44px);font-weight:700;text-wrap:balance}
-h2{font-size:22px;font-weight:700}
-.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
-.wrap{max-width:1400px;margin:0 auto}
-.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:24px 40px;align-items:end;border-bottom:1px solid var(--edge)}
-.lede{color:var(--mute);max-width:62ch;margin:12px 0 0}
-.lede b{color:var(--ink);font-weight:600}
-.transport{background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:14px 16px;display:grid;gap:12px}
-.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-button{font:600 15px Inter,sans-serif;color:var(--ink);background:#262a32;border:1px solid var(--edge);border-radius:8px;min-height:44px;padding:0 16px;cursor:pointer}
-button:hover{background:#303540}
-button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,"Segoe UI",sans-serif}
+.wrap{max-width:1440px;margin:0 auto;padding-inline:clamp(16px,3vw,40px)}
+h1,h2,p,dl,dd{margin:0}
+h1{font-size:26px;line-height:1.2;letter-spacing:-.01em}
+h2{font-size:18px;line-height:1.3}
+
+/* intro */
+.intro{padding-block:24px 16px}
+.intro p{color:var(--mute);max-width:110ch;margin-top:8px}
+
+/* controls: stay visible while comparing rows */
+.bar{position:sticky;top:8px;z-index:5;padding-inline:14px;background:var(--panel);border:1px solid var(--edge);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+.controls{display:flex;align-items:center;gap:12px;padding-block:10px}
+button{font:600 14px/1 inherit;font-family:inherit;color:var(--ink);background:#262a32;border:1px solid var(--edge);border-radius:6px;height:36px;padding:0 14px;cursor:pointer;white-space:nowrap}
+select{font:600 14px/1 system-ui,"Segoe UI",sans-serif;color:var(--ink);background:#262a32;border:1px solid var(--edge);border-radius:6px;height:36px;padding:0 8px;cursor:pointer}
+.speed{position:relative;flex:none}
+.speed svg{position:absolute;left:10px;top:10px;width:16px;height:16px;fill:none;stroke:var(--mute);stroke-width:1.6;stroke-linecap:round;pointer-events:none}
+#speed{width:100px;padding-left:32px}
+option{background:#262a32;color:var(--ink)}
+/* style the open list to match the button; browsers without base-select keep their native list */
+@supports (appearance:base-select){
+  #speed,#speed::picker(select){appearance:base-select}
+  #speed{display:inline-flex;align-items:center;justify-content:space-between;padding:0 10px 0 32px}
+  #speed::picker-icon{content:"";width:6px;height:6px;margin:-3px 2px 0 0;border:solid var(--mute);border-width:0 2px 2px 0;transform:rotate(45deg)}
+  #speed::picker(select){margin-top:4px;padding:4px;background:#262a32;border:1px solid var(--edge);border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  #speed option{min-height:32px;padding:0 8px;border-radius:4px;background:none}
+  #speed option::checkmark{display:none}
+  #speed option:hover,#speed option:focus-visible{background:#3a404c;outline:none}
+  #speed option:checked{background:var(--ink);color:var(--bg)}
+}
+button:hover,select:hover{background:#303540}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-#play{background:var(--acc);border-color:var(--acc);color:#fff;min-width:96px}
-.seg{display:inline-flex}.seg button{border-radius:0}.seg button:first-child{border-radius:8px 0 0 8px}.seg button:last-child{border-radius:0 8px 8px 0}
-.clock{font:500 28px "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
-.clock small{font:400 13px Inter,sans-serif;color:var(--mute);display:block;text-align:right}
-input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);background:transparent}
-.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute)}
-.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
-.legend .t{width:14px;height:10px;border-radius:2px;background:none;border:2px solid}
-.load{font-size:13px;color:var(--mute)}
-.mode{display:grid;grid-template-columns:minmax(190px,240px) minmax(0,1fr);gap:20px 28px;border-bottom:1px solid var(--edge)}
-.mode .tag{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
-.mode p{color:var(--mute);font-size:15px;margin:8px 0 14px}
-.stats{display:grid;grid-template-columns:auto auto;gap:2px 14px;font-size:14px;margin:0}
-.stats dt{color:var(--mute)}.stats dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.now{margin-top:14px;padding-top:12px;border-top:1px solid var(--edge);font-size:14px}
-.now strong{font:500 30px "Space Grotesk",sans-serif;display:block;font-variant-numeric:tabular-nums;white-space:nowrap}
+#play{background:var(--acc);border-color:var(--acc);color:#10131f}
+#play:hover{background:#a3b3ff}
+.icon{display:grid;place-items:center;flex:none;width:36px;padding:0}
+.icon svg{width:16px;height:16px;fill:currentColor}
+#play .pause,#play.on .play{display:none}
+#play.on .pause{display:inline}
+.seg{display:inline-flex;flex:none}
+.seg button{border-radius:0}
+.seg button+button{border-left:0}
+.seg button:first-child{border-radius:6px 0 0 6px}
+.seg button:last-child{border-radius:0 6px 6px 0}
+#scrub{flex:1;min-width:120px;height:36px;margin:0;accent-color:var(--acc)}
+#clk{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;width:62px;flex:none}
+
+/* key */
+.key{display:flex;flex-wrap:wrap;gap:4px 32px;justify-content:space-between;padding-block:12px;font-size:13px;color:var(--mute)}
+.key>div{display:flex;flex-wrap:wrap;gap:4px 18px}
+.key b{color:var(--ink);font-weight:600}
+.key i,.lab i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.key .t{width:14px;height:10px;border-radius:2px;border:2px solid;vertical-align:-1px}
+
+/* one row per approach */
+.mode{display:grid;grid-template-columns:220px minmax(0,1fr);gap:28px;padding-block:18px;border-top:1px solid var(--edge)}
+.mode .tag{font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--mute)}
+.mode aside p{color:var(--mute);font-size:13px;line-height:1.45;margin:4px 0 10px}
+.stats{display:grid;grid-template-columns:1fr auto;gap:1px 12px;font-size:13px}
+.stats dt{color:var(--mute)}
+.stats dd{text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
 .feeds{container-type:inline-size}
-.tiles{display:grid;grid-template-columns:repeat(var(--n,4),minmax(0,1fr));gap:10px}
-@container (max-width:760px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.tiles>.tile:nth-child(5):last-child{grid-column:1/-1;width:calc(50% - 5px);justify-self:center}}
-.tile{position:relative;aspect-ratio:16/9;background:#000;border-radius:6px;overflow:hidden;outline:3px solid var(--edge);outline-offset:-3px;transition:outline-color .15s}
-.tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:filter .3s}
-.tile[data-s=sync]{outline-color:var(--ok)}.tile[data-s=drift]{outline-color:var(--warn)}.tile[data-s=stall]{outline-color:var(--bad)}
-.lab{position:absolute;left:8px;right:8px;display:flex;justify-content:space-between;gap:6px;font-size:13px;font-weight:600;pointer-events:none}
-.lab span{background:rgba(0,0,0,.72);padding:2px 7px;border-radius:4px;white-space:nowrap}
-.lab b{font-weight:600}.lab em{font-style:normal;font-weight:400;color:#c9ced6}
+.tiles{display:grid;grid-template-columns:repeat(var(--n,4),minmax(0,1fr));gap:8px}
+@container (max-width:700px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.tile{position:relative;aspect-ratio:16/9;background:#000;border:3px solid var(--edge);border-radius:5px;overflow:hidden;transition:border-color .15s}
+.tile[data-s=sync]{border-color:var(--ok)}
+.tile[data-s=drift]{border-color:var(--warn)}
+.tile[data-s=stall]{border-color:var(--bad)}
+.tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;transition:filter .3s}
+.lab{position:absolute;z-index:2;inset:auto 7px 7px;display:flex;justify-content:space-between;gap:4px;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}
+.lab>span{background:rgba(0,0,0,.75);padding:1px 6px;border-radius:4px;white-space:nowrap}
+.lab>span:empty{display:none}
 .lab [data-k=q]{font-weight:400;color:#c9ced6}
-.lab.b{bottom:6px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
-.lab i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
-.lab{z-index:2}
-.cover{position:absolute;inset:0;z-index:1;display:none;place-items:center;align-content:center;gap:8px;background:rgba(0,0,0,.55);font-weight:600;font-size:14px}
+.cover{position:absolute;inset:0;z-index:1;display:none;place-items:center;align-content:center;gap:8px;background:rgba(0,0,0,.6);font-weight:600;font-size:13px}
 .tile[data-c] .cover{display:grid}
-.spin{width:28px;height:28px;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:r .8s linear infinite}
+.spin{width:24px;height:24px;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:r .8s linear infinite}
 .tile[data-c=wait] .spin,.tile[data-c=end] .spin{display:none}
 @keyframes r{to{transform:rotate(1turn)}}
-.gauge{position:relative;height:44px;margin-top:12px;background:var(--panel);border:1px solid var(--edge);border-radius:6px}
-.gauge .eps{position:absolute;top:0;bottom:0;background:rgba(61,220,132,.16);border-inline:1px solid rgba(61,220,132,.5)}
-.gauge .mid{position:absolute;top:0;bottom:0;width:1px;background:var(--mute)}
-.gauge .dot{position:absolute;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;border:2px solid var(--bg);transition:left .1s linear}
-.gauge .ax{position:absolute;bottom:2px;font-size:11px;color:var(--mute);transform:translateX(-50%);pointer-events:none}
-.gcap{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--mute);margin-top:4px}
-.fig{position:relative;height:64px;margin-top:10px;cursor:pointer}
+.cap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px;margin-top:8px;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.cap strong{color:var(--ink)}
+.fig{position:relative;height:52px;margin-top:2px;cursor:pointer}
 .fig canvas{position:absolute;inset:0;width:100%;height:100%}
-footer{color:var(--mute);font-size:13px}
+
+footer{border-top:1px solid var(--edge);color:var(--mute);font-size:12px}
+footer .wrap{padding-block:16px 28px}
+footer p{max-width:110ch}
+footer p+p{margin-top:4px}
 footer a{color:var(--ink)}
-@media(prefers-reduced-motion:reduce){.spin{animation:none}.gauge .dot,.tile,.tile video{transition:none}}
-@media(max-width:1100px){.top{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:900px){.mode{grid-template-columns:minmax(0,1fr)}.mode aside{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 20px}.mode aside>h2,.mode aside>.tag,.mode aside>p{grid-column:1/-1}.now{margin-top:0;border:0;padding-top:0}}
-@media(max-width:600px){.clock{font-size:22px}.lab{font-size:12px}.lab [data-k=live],.gcap span:nth-child(2){display:none}.mode aside{display:block}.now{margin-top:14px;padding-top:12px;border-top:1px solid var(--edge)}.tiles{gap:6px}}
+@media(prefers-reduced-motion:reduce){.spin{animation:none}.tile,.tile video{transition:none}}
+@media(max-width:1000px){
+  .controls{flex-wrap:wrap;gap:8px 12px}
+  #scrub{order:1;flex:1 1 100%}
+}
+@media(max-width:760px){
+  h1{font-size:22px}
+  .mode{grid-template-columns:minmax(0,1fr);gap:12px}
+  .stats{grid-template-columns:1fr auto 1fr auto;gap:1px 14px}
+  .controls{gap:6px}
+  .seg button{padding:0 9px;font-size:13px}
+}
 </style>
 </head>
 <body>
-<header class="band top">
-  <div class="wrap" style="max-width:none">
-    <h1>Same stream, different networks: how far apart do viewers drift?</h1>
-    <p class="lede">A replay of <b>simulated playback logs</b>: headless Chrome viewers, each on its own emulated network link, watching the same 60 s live stream, once per approach. Each tile shows the frame that device was showing at that moment; the burned-in frame counter makes offsets easy to read. Pause and compare counters across a row.</p>
-  </div>
-  <div class="transport">
-    <div class="row">
-      <button id="play" type="button">Play</button>
-      <button id="restart" type="button">Restart</button>
-      <span class="seg" role="group" aria-label="Scenario">
-        <button type="button" data-exp="venue_mix" aria-pressed="true">Venue mix</button><button type="button" data-exp="oboe_mix" aria-pressed="false">Oboe traces</button>
-      </span>
-      <span class="seg" role="group" aria-label="Speed">
-        <button type="button" data-spd="0.25" aria-pressed="false">¼×</button><button type="button" data-spd="0.5" aria-pressed="false">½×</button><button type="button" data-spd="1" aria-pressed="true">1×</button>
-      </span>
-      <div class="clock"><span id="clk">0.0 s</span><small>since stream start</small></div>
-    </div>
-    <input id="scrub" type="range" min="0" max="75" step="0.05" value="0" aria-label="Time since stream start">
-    <div class="legend">
-      <span><i class="t" style="border-color:var(--ok)"></i>within 0.1 s of the group</span>
+<header class="wrap intro">
+  <h1>Viewer Synchronization Project</h1>
+  <p>When people watch the same live stream together on separate devices, differences in their networks pull them apart: a slow or unstable connection stalls, falls behind, and one person sees the goal seconds after everyone else. Keeping a group in sync means trading off delay, video quality and rebuffering.</p>
+  <p>Below, three approaches to this problem are replayed side by side from simulated runs of a 60 s stream, with each viewer on a different emulated network. Press Play, or pause and compare the frame counters across a row.</p>
+</header>
+<div class="wrap">
+<div class="bar controls">
+  <button id="play" class="icon" type="button" aria-label="Play" title="Play"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="play" d="M4 2l10 6-10 6z"/><path class="pause" d="M3 2h3.5v12H3zM9.5 2H13v12H9.5z"/></svg></button>
+  <button id="restart" class="icon" type="button" aria-label="Restart" title="Restart"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.6 5A5.5 5.5 0 1 0 13.5 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M14.5 1v5.5H9z"/></svg></button>
+  <span id="clk" title="Time since stream start">0.0 s</span>
+  <input id="scrub" type="range" min="0" max="75" step="0.05" value="0" aria-label="Time since stream start">
+  <span class="speed" title="Playback speed">
+  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 13a6.5 6.5 0 1 1 9.6 0M8 9l3-3.5"/></svg>
+  <select id="speed" aria-label="Playback speed">
+    <option value="0.25">0.25×</option>
+    <option value="0.5">0.5×</option>
+    <option value="1" selected>1×</option>
+  </select>
+  </span>
+  <span class="seg" role="group" aria-label="Scenario">
+    <button type="button" data-exp="venue_mix" aria-pressed="true">Venue mix</button><button type="button" data-exp="oboe_mix" aria-pressed="false">Oboe traces</button>
+  </span>
+</div>
+  <div class="key">
+    <div id="links"></div>
+    <div>
+      <span><i class="t" style="border-color:var(--ok)"></i>within 0.1 s of group median</span>
       <span><i class="t" style="border-color:var(--warn)"></i>drifted</span>
       <span><i class="t" style="border-color:var(--bad)"></i>rebuffering</span>
-      <span>Blur = lower bitrate rung</span>
-      <span class="load" id="load">Loading video…</span>
+      <span>blur = lower quality</span>
+      <span id="load">Loading video…</span>
     </div>
-    <div class="legend" id="links"></div>
   </div>
-</header>
-<main id="modes"></main>
-<footer class="band"><div class="wrap">
-  Playback positions sampled every 250 ms by each client and interpolated between samples; quality is the bitrate rung of the chunk on screen. Data: <code>results/venue_mix</code> and <code>results/oboe_mix</code> (headless runs of <code>experiments/run.py</code>), exported with <code>scripts/export_sync_viewer.py</code>.
-  Video: <a href="https://peach.blender.org/">Big Buck Bunny</a> © 2008 Blender Foundation, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>; 30 s excerpt played twice to fill the 60 s stream, rescaled, frame counter added.
+  <main id="modes"></main>
+</div>
+<footer><div class="wrap">
+  <p>Playback positions were logged every 250 ms and interpolated. Data: <code>results/venue_mix</code> and <code>results/oboe_mix</code>, exported with <code>scripts/export_sync_viewer.py</code>.</p>
+  <p>Video: <a href="https://peach.blender.org/">Big Buck Bunny</a> © 2008 Blender Foundation, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>; 30 s excerpt played twice, rescaled, frame counter added.</p>
 </div></footer>
 <script src="data.js"></script>
 <script>
 {
 const RUNS = window.SYNC_RUNS || [];
 const MODES = [
-  {mode:'dash-abr-catchup', name:'Baseline', blurb:'Stock dash.js. Each viewer runs its own bitrate adaptation and its own live catch-up; nobody coordinates.'},
-  {mode:'dash-abr-group', name:'Group delay', blurb:'dash.js adaptation, but the server picks one target live delay for the whole group and every viewer steers to it.'},
-  {mode:'sync-abr-group', name:'Server-synced', blurb:'The server hands out every chunk on one shared clock; viewers pace together while each picks its own quality.'},
+  {mode:'dash-abr-catchup', name:'Baseline', blurb:'Stock dash.js. Each viewer adapts and catches up on its own.'},
+  {mode:'dash-abr-group', name:'Group delay', blurb:'dash.js, but the server sets one target live delay for the whole group.'},
+  {mode:'sync-abr-group', name:'Server-synced', blurb:'The server hands out every chunk on one shared clock; each viewer picks its own quality.'},
 ];
-const HUES = ['#4cc9f0','#f72585','#b8f35a','#ffd166','#ff8c42'];
+const HUES = ['#4cc9f0','#f472b6','#b8f35a','#b794f6','#e5e7eb'];
 const LINKS = {flat_12mbps:'steady 12 Mbps', outage3s_every15s_3mbps:'3 Mbps, 3 s outage every 15 s', square_2mbps_0:'flips 2 ↔ 0.25 Mbps every 10 s', step_2mbps_to_0:'2 Mbps, drops to 0.3 Mbps at 20 s', oboe:'real Oboe trace, avg '};
 const linkOf = tr => { if (!tr) return ''; for (const k in LINKS) if (tr.startsWith(k)) return k === 'oboe' ? LINKS.oboe + (tr.split('_')[1] || '').replace('mbps',' Mbps') : LINKS[k]; return tr; };
 const short = n => String(n).replace(/-\d+$/, '');
-const EPS = 0.1, RANGE = 2;
+const EPS = 0.1;
 const BLUR = {234:1.8,360:1,432:.6,540:.25,720:0};
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = (x,d=2) => (x>=0?'+':'−')+Math.abs(x).toFixed(d);
@@ -156,16 +190,16 @@ function render(){
   // a viewer stuck long after the stream ends would stretch the timeline; cap at 15 s past the end
   tEnd = Math.ceil(Math.min(Math.max(...cur.map(r => r.duration_s)) + 15, Math.max(...cur.map(r => r.end_t))));
   const ref = cur[0];
-  document.getElementById('links').innerHTML = ref ? ref.clients.map((c,ci) => `<span><i style="background:${HUES[ci%5]}"></i><b style="color:var(--ink)">${esc(short(c.name))}</b>: ${esc(linkOf(c.trace))}</span>`).join('') : '';
+  document.getElementById('links').innerHTML = ref ? ref.clients.map((c,ci) => `<span><i style="background:${HUES[ci%5]}"></i><b>${esc(short(c.name))}</b> ${esc(linkOf(c.trace))}</span>`).join('') : '';
   document.getElementById('scrub').max = tEnd; t = Math.min(t, tEnd);
   const host = document.getElementById('modes');
   rows.forEach(r => r.ro && r.ro.disconnect());
   rows.length = 0;
   host.innerHTML = MODES.map((m,mi) => {
     const run = cur.find(r => r.mode === m.mode);
-    if (!run) return `<section class="band mode"><aside><h2>${esc(m.name)}</h2><p>Not run in this scenario.</p></aside></section>`;
+    if (!run) return `<section class="mode"><aside><h2>${esc(m.name)}</h2><p>Not run in this scenario.</p></aside></section>`;
     const s = run.summary, stall = run.clients.reduce((a,c) => a + (c.stall_time_s||0), 0);
-    return `<section class="band mode" id="m${mi}">
+    return `<section class="mode" id="m${mi}">
       <aside>
         <h2>${esc(m.name)}</h2>
         <div class="tag">${esc(m.mode)}</div>
@@ -176,23 +210,17 @@ function render(){
           <dt>Behind live, avg</dt><dd>${s.L_mean_s.toFixed(1)} s</dd>
           <dt>Rebuffering, total</dt><dd>${stall.toFixed(1)} s</dd>
         </dl>
-        <div class="now">Spread right now<strong data-k="spread">–</strong><span data-k="pairs" style="color:var(--mute)"></span></div>
       </aside>
       <div class="feeds">
         <div class="tiles" style="--n:${run.clients.length}">${run.clients.map((c,ci) => `
           <div class="tile" data-c="wait" title="${esc(short(c.name))}: ${esc(linkOf(c.trace))}">
             <video muted playsinline preload="auto"></video>
-            <div class="lab b"><span><i style="background:${HUES[ci%5]}"></i>${esc(short(c.name))} <b data-k="q"></b></span><span><b data-k="off"></b> <em data-k="live"></em></span></div>
+            <div class="lab"><span><i style="background:${HUES[ci%5]}"></i>${esc(short(c.name))} <b data-k="q"></b></span><span data-k="off"></span></div>
             <div class="cover"><div class="spin"></div><span data-k="msg">Joining…</span></div>
           </div>`).join('')}
         </div>
-        <div class="gauge" aria-label="Playback offset of each viewer from the group median">
-          <div class="eps" style="left:${50-EPS/RANGE*50}%;width:${EPS/RANGE*100}%"></div><div class="mid" style="left:50%"></div>
-          ${[-1,1].map(v => `<span class="ax" style="left:${50+v/RANGE*50}%">${v>0?'+':'−'}${Math.abs(v)} s</span>`).join('')}
-          ${run.clients.map((c,ci) => `<div class="dot" style="left:50%;background:${HUES[ci%5]};display:none"></div>`).join('')}
-        </div>
-        <div class="gcap"><span>← behind the group</span><span>offset from the group median</span><span>ahead →</span></div>
-        <div class="fig" title="Spread (fastest minus slowest viewer) over the run; click to jump"><canvas></canvas></div>
+        <div class="cap"><span>Spread, fastest to slowest viewer (0–3 s)</span><span>now <strong data-k="spread">–</strong> · <span data-k="pairs"></span></span></div>
+        <div class="fig" title="Click to jump to that moment"><canvas></canvas></div>
       </div>
     </section>`;
   }).join('');
@@ -200,7 +228,7 @@ function render(){
     const run = cur.find(r => r.mode === m.mode), el = document.getElementById('m'+mi);
     if (!run || !el) return;
     const tiles = [...el.querySelectorAll('.tile')];
-    const row = {run, el, tiles, vids: tiles.map(x => x.querySelector('video')), dots: [...el.querySelectorAll('.dot')], cv: el.querySelector('canvas')};
+    const row = {run, el, tiles, vids: tiles.map(x => x.querySelector('video')), cv: el.querySelector('canvas')};
     row.vids.forEach(v => { v.src = src; });
     // spread over time, sampled every 0.1 s
     row.series = [];
@@ -226,11 +254,10 @@ function drawSpark(row){
   g.beginPath(); let on = false;
   row.series.forEach((v,i) => { const x = sx(i*0.1); if (v == null){ if (on){ g.lineTo(x, base); } on = false; return; } if (!on){ g.moveTo(x, base); on = true; } g.lineTo(x, sy(v)); });
   if (on) g.lineTo(W, base);
-  g.fillStyle = 'rgba(255,176,32,.55)'; g.fill();
-  g.font = '11px Inter, sans-serif'; g.fillStyle = '#9aa1ad'; g.textBaseline = 'alphabetic';
-  g.fillText('spread over time (0–3 s)', 6, top + 12);
+  g.fillStyle = 'rgba(142,162,255,.55)'; g.fill();
+  g.font = '11px system-ui, sans-serif'; g.fillStyle = '#9aa1ad'; g.textBaseline = 'alphabetic';
   for (let s = 0; s <= tEnd; s += W < 520 ? 10 : 5) if (sx(s) < W - 30) g.fillText(s + ' s', sx(s) + 2, H - 3);
-  const px = sx(t); g.fillStyle = '#ff4f00'; g.fillRect(px - 1, 0, 2, base);
+  const px = sx(t); g.fillStyle = '#eef0f3'; g.fillRect(px - 1, 0, 2, base);
   row.px = px;
 }
 
@@ -238,7 +265,7 @@ function update(force){
   document.getElementById('clk').textContent = t.toFixed(1) + ' s';
   document.getElementById('scrub').value = t;
   for (const row of rows){
-    const {run, tiles, vids, dots} = row, cls = run.clients;
+    const {run, tiles, vids} = row, cls = run.clients;
     const st = cls.map(c => pos(c, t, run.duration_s));
     const act = st.map((q,i) => q && q.s !== 'e' ? q.p : null).filter(v => v != null);
     const med = act.length ? median(act) : null;
@@ -247,24 +274,21 @@ function update(force){
     row.el.querySelector('[data-k=spread]').textContent = act.length > 1 ? (Math.max(...act) - Math.min(...act)).toFixed(2) + ' s' : '–';
     row.el.querySelector('[data-k=pairs]').textContent = n ? `${ok} of ${n} pairs within ${EPS} s` : 'waiting for viewers';
     st.forEach((q,i) => {
-      const tile = tiles[i], v = vids[i], dot = dots[i], c = cls[i];
+      const tile = tiles[i], v = vids[i], c = cls[i];
       const q2 = k => tile.querySelector(`[data-k=${k}]`);
-      if (!q){ tile.dataset.c = 'wait'; tile.dataset.s = ''; q2('msg').textContent = c.joined != null && t >= c.joined ? 'Buffering first chunk…' : 'Joining…'; dot.style.display = 'none'; q2('off').textContent = ''; q2('live').textContent = ''; if (!v.paused) v.pause(); if (force && v.readyState) v.currentTime = 0; return; }
+      if (!q){ tile.dataset.c = 'wait'; tile.dataset.s = ''; q2('msg').textContent = c.joined != null && t >= c.joined ? 'Buffering first chunk…' : 'Joining…'; q2('off').textContent = ''; if (!v.paused) v.pause(); if (force && v.readyState) v.currentTime = 0; return; }
       const p = q.p;
       const repId = c.chunks[String(Math.min(Math.floor(p) + 1, run.duration_s))];
       const r = repId != null ? run.representations[repId] : null;
       q2('q').textContent = r ? r.height + 'p' : '';
       v.style.filter = r && BLUR[r.height] ? `blur(${BLUR[r.height]}px)` : '';
-      const live = Math.min(t, run.duration_s) - p;
-      q2('live').textContent = q.s === 'e' ? '' : '· lag ' + live.toFixed(1) + ' s';
-      if (q.s === 'e'){ tile.dataset.c = 'end'; tile.dataset.s = ''; q2('msg').textContent = 'Finished'; q2('off').textContent = ''; dot.style.display = 'none'; }
+      if (q.s === 'e'){ tile.dataset.c = 'end'; tile.dataset.s = ''; q2('msg').textContent = 'Finished'; q2('off').textContent = ''; }
       else {
         const off = p - med;
         tile.dataset.c = q.s === 's' ? 'stall' : ''; if (!tile.dataset.c) delete tile.dataset.c;
         q2('msg').textContent = 'Rebuffering';
         tile.dataset.s = q.s === 's' ? 'stall' : Math.abs(off) <= EPS ? 'sync' : 'drift';
         q2('off').textContent = fmt(off) + ' s';
-        dot.style.display = ''; dot.style.left = (50 + Math.max(-1, Math.min(1, off / RANGE)) * 48) + '%';
       }
       // drive the <video>: follow at the logged rate, correct drift by nudging the rate, seek when far off
       if (!v.readyState) return;
@@ -286,21 +310,20 @@ function frame(now){
   if (playing && last != null){ t = Math.min(tEnd, t + (now - last) / 1000 * speed); if (t >= tEnd) setPlaying(false); }
   last = now; update(false); requestAnimationFrame(frame);
 }
-function setPlaying(on){ playing = on; document.getElementById('play').textContent = on ? 'Pause' : 'Play'; }
+function setPlaying(on){ playing = on; const b = document.getElementById('play'); b.classList.toggle('on', on); b.title = on ? 'Pause' : 'Play'; b.setAttribute('aria-label', b.title); }
 function seek(x){ t = Math.max(0, Math.min(tEnd, x)); update(true); }
 
-document.getElementById('play').addEventListener('click', () => { if (t >= tEnd) t = 0; setPlaying(!playing); });
+function togglePlay(){ if (t >= tEnd) t = 0; setPlaying(!playing); }
+document.getElementById('play').addEventListener('click', togglePlay);
 document.getElementById('restart').addEventListener('click', () => { seek(0); setPlaying(true); });
 document.getElementById('scrub').addEventListener('input', e => seek(+e.target.value));
 document.querySelectorAll('[data-exp]').forEach(b => b.addEventListener('click', () => {
   exp = b.dataset.exp; document.querySelectorAll('[data-exp]').forEach(x => x.setAttribute('aria-pressed', x === b)); render();
 }));
-document.querySelectorAll('[data-spd]').forEach(b => b.addEventListener('click', () => {
-  speed = +b.dataset.spd; document.querySelectorAll('[data-spd]').forEach(x => x.setAttribute('aria-pressed', x === b));
-}));
+document.getElementById('speed').addEventListener('change', e => { speed = +e.target.value; });
 document.addEventListener('keydown', e => {
-  if (e.target.closest('button,input')) return;
-  if (e.key === ' '){ e.preventDefault(); setPlaying(!playing); }
+  if (e.target.closest('input,select') || (e.key === ' ' && e.target.closest('button'))) return;
+  if (e.key === ' '){ e.preventDefault(); togglePlay(); }
   if (e.key === 'ArrowLeft') seek(t - 0.5);
   if (e.key === 'ArrowRight') seek(t + 0.5);
 });
@@ -318,6 +341,7 @@ document.addEventListener('keydown', e => {
   L.textContent = '';
   render();
 })();
+speed = +document.getElementById('speed').value;
 render();
 requestAnimationFrame(frame);
 }
